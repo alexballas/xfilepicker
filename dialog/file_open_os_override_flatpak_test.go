@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/alexballas/refyne/v2/storage"
+	"github.com/alexballas/refyne/v2/test"
+	"github.com/alexballas/refyne/v2/widget"
 )
 
 func TestResolveDocPortalURI(t *testing.T) {
@@ -48,5 +50,31 @@ func TestResolveDocPortalURI(t *testing.T) {
 	ambiguous := storage.NewFileURI(filepath.Join(multi, "missing"))
 	if got := resolveDocPortalURI(ambiguous); got.Path() != ambiguous.Path() {
 		t.Fatalf("ambiguous path changed to %q", got.Path())
+	}
+}
+
+func TestFlatpakDialogWithoutNativeWindow(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := a.NewWindow("Test")
+	w.SetContent(widget.NewLabel("parent"))
+	for _, tc := range []struct {
+		name   string
+		dialog *fileDialog
+	}{
+		{"open", NewFileOpen(nil, w, false).(*fileDialog)},
+		{"folder", NewFolderOpen(nil, w).(*fileDialog)},
+		{"save", NewFileSave(nil, w).(*fileDialog)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if fileOpenOSOverride(tc.dialog) {
+				t.Fatal("non-native window must use the built-in dialog")
+			}
+			tc.dialog.Show()
+			defer tc.dialog.Hide()
+			if tc.dialog.win == nil {
+				t.Fatal("built-in dialog was not created")
+			}
+		})
 	}
 }

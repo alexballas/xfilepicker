@@ -42,6 +42,10 @@ func resolveDocPortalURI(uri fyne.URI) fyne.URI {
 }
 
 func fileOpenOSOverride(f *fileDialog) bool {
+	if _, ok := f.parent.(driver.NativeWindow); !ok {
+		return false // Use the built-in dialog for windows without native support.
+	}
+
 	if f.isSaveMode() {
 		options := &filechooser.SaveFileOptions{
 			AcceptLabel: lang.L("Save"),

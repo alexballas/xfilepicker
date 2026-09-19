@@ -3,8 +3,8 @@ module github.com/alexballas/xfilepicker
 go 1.25.0
 
 require (
-	github.com/alexballas/portal v0.5.1-0.20260919171357-abfde6f9a4f3
-	github.com/alexballas/refyne/v2 v2.8.107-0.20260919171437-e9645d5290c0
+	github.com/alexballas/portal v0.5.1-0.20260919195621-cd0a66028e66
+	github.com/alexballas/refyne/v2 v2.8.107-0.20260919195819-2d4ecda7184c
 	github.com/alexballas/tunetag v0.0.0-20260718174341-d95e946c0b0e
 	golang.org/x/image v0.42.0
 )
