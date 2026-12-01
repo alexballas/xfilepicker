@@ -6,60 +6,52 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
 )
 
-func (s *sidebar) getPlaces() []favoriteItem {
-	var places []favoriteItem
-
-	lister, err := storage.ListerForURI(storage.NewFileURI("/"))
-	if err != nil {
-		fyne.LogError("could not create lister for /", err)
-	} else {
-		places = append(places, favoriteItem{
-			locName: "Computer",
-			locIcon: theme.ComputerIcon(),
-			loc:     lister,
-		})
-	}
-
-	return append(places, volumePlaces(externalVolumePaths())...)
+// computerRows is the file system root, which needs no checking.
+func computerRows() []sidebarRow {
+	return []sidebarRow{{kind: rowDevice, title: lang.L("Computer"), icon: theme.ComputerIcon(), uri: storage.NewFileURI("/"), available: true}}
 }
 
-func volumePlaces(paths []string) []favoriteItem {
-	cleanPaths := make([]string, 0, len(paths))
-	seen := make(map[string]struct{}, len(paths))
-	for _, path := range paths {
-		path = filepath.Clean(path)
-		if path == "." {
-			continue
-		}
-		if _, exists := seen[path]; exists {
-			continue
-		}
-		seen[path] = struct{}{}
-		cleanPaths = append(cleanPaths, path)
+// deviceCandidates are the root and the mounted external volumes.
+func deviceCandidates() []placeCandidate {
+	var out []placeCandidate
+	for _, r := range computerRows() {
+		out = append(out, placeCandidate{row: r})
 	}
-	sort.Strings(cleanPaths)
+	return append(out, volumeCandidates(externalVolumePaths())...)
+}
 
-	places := make([]favoriteItem, 0, len(cleanPaths))
-	for _, path := range cleanPaths {
-		lister, err := storage.ListerForURI(storage.NewFileURI(path))
-		if err != nil {
+// volumeCandidates are the mounted volumes at paths, sorted and without
+// duplicates, named after their mount point (the volume's label on most
+// systems). Volumes that turn out to be gone are dropped.
+func volumeCandidates(paths []string) []placeCandidate {
+	clean := make([]string, 0, len(paths))
+	seen := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		p = filepath.Clean(p)
+		if p == "." || seen[p] {
 			continue
 		}
+		seen[p] = true
+		clean = append(clean, p)
+	}
+	sort.Strings(clean)
 
-		name := filepath.Base(path)
+	out := make([]placeCandidate, 0, len(clean))
+	for _, p := range clean {
+		name := filepath.Base(p)
 		if name == "." || name == string(filepath.Separator) {
-			name = path
+			name = p
 		}
-		places = append(places, favoriteItem{
-			locName: name,
-			locIcon: theme.StorageIcon(),
-			loc:     lister,
+		out = append(out, placeCandidate{
+			row:      sidebarRow{kind: rowDevice, title: name, icon: theme.StorageIcon(), uri: storage.NewFileURI(p)},
+			optional: true,
+			probe:    probeFolder,
 		})
 	}
-	return places
+	return out
 }

@@ -125,7 +125,7 @@ func TestEscapeReturnsFocusToFileList(t *testing.T) {
 		}
 	}
 
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, true).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, true).(*fileDialog)
 	// Render the dialog UI so the list and search box join the focus tree and the
 	// real Escape wiring (restoreFocusAfterSearch) is exercised.
 	w.SetContent(d.makeUI())
@@ -174,7 +174,7 @@ func TestEscapeFromDirectSearchFocusesFileList(t *testing.T) {
 	t.Cleanup(a.Quit)
 	w := a.NewWindow("Test")
 
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, true).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, true).(*fileDialog)
 	w.SetContent(d.makeUI())
 	d.SetView(ListView)
 
@@ -195,7 +195,8 @@ func TestEscapeFromDirectSearchFocusesFileList(t *testing.T) {
 // user types a filter into the search box and then clicks a file with the mouse,
 // which moves keyboard focus to the file list. Escape must still cancel the
 // search even though the search box no longer has focus — the list forwards
-// Escape via OnEscape. The list keeps focus so navigation continues.
+// Escape to the dialog. The list keeps focus so navigation continues; a
+// further Escape, with nothing left to clear, cancels the dialog.
 func TestEscapeClearsSearchWhenFileListFocused(t *testing.T) {
 	a := test.NewApp()
 	t.Cleanup(a.Quit)
@@ -209,7 +210,7 @@ func TestEscapeClearsSearchWhenFileListFocused(t *testing.T) {
 		}
 	}
 
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, true).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, true).(*fileDialog)
 	w.SetContent(d.makeUI())
 	d.SetView(ListView)
 	d.fileList.list.Resize(fyne.NewSize(400, 400))
@@ -243,15 +244,16 @@ func TestEscapeClearsSearchWhenFileListFocused(t *testing.T) {
 		t.Fatalf("escape from the focused grid should clear the search, got %q", d.searchEntry.Text)
 	}
 
-	// With the search already empty, Escape is a no-op for the search text and
-	// must not disturb the focused list.
+	// With the search already empty, Escape has no layer left to peel and
+	// cancels the dialog (changed on purpose in P4: it used to be a no-op).
+	cancelled := false
+	d.callback = func(readers []fyne.URIReadCloser, err error) {
+		cancelled = readers == nil && err == nil
+	}
 	w.Canvas().Focus(d.fileList.grid)
 	d.fileList.grid.TypedKey(&fyne.KeyEvent{Name: fyne.KeyEscape})
-	if d.searchEntry.Text != "" {
-		t.Fatalf("escape with empty search should keep it empty, got %q", d.searchEntry.Text)
-	}
-	if got := w.Canvas().Focused(); got != d.fileList.grid {
-		t.Fatalf("escape with empty search should leave focus on the grid, got %T", got)
+	if !cancelled {
+		t.Fatal("escape with an empty search should cancel the dialog with (nil, nil)")
 	}
 }
 

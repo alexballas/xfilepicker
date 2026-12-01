@@ -4,10 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/storage"
@@ -52,14 +50,14 @@ func TestFileList_Sort_Filter(t *testing.T) {
 	fl.setFiles([]fyne.URI{f1, f2, f3})
 
 	// 1. Test Default Sort (Name Asc)
-	fl.setSortOrder(SortNameAsc)
+	fl.setSortOrder(sortByName, true)
 	// Expected: apple, banana, pineapple
 	if fl.filtered[0].Name() != "apple.png" {
 		t.Errorf("Expected apple.png first, got %s", fl.filtered[0].Name())
 	}
 
 	// 2. Test Name Desc
-	fl.setSortOrder(SortNameDesc)
+	fl.setSortOrder(sortByName, false)
 	// Expected: pineapple, banana, apple
 	if fl.filtered[0].Name() != "pineapple.png" {
 		t.Errorf("Expected pineapple.png first, got %s", fl.filtered[0].Name())
@@ -125,10 +123,10 @@ func TestFileList_SortModifiedTime(t *testing.T) {
 		storage.NewFileURI(newPath),
 	})
 
-	fl.setSortOrder(SortLastModified)
+	fl.setSortOrder(sortByDate, false)
 	assertFileOrder(t, fl.filtered, "new.txt", "mid.txt", "old.txt")
 
-	fl.setSortOrder(SortFirstModified)
+	fl.setSortOrder(sortByDate, true)
 	assertFileOrder(t, fl.filtered, "old.txt", "mid.txt", "new.txt")
 }
 
@@ -246,6 +244,10 @@ func (r *gridRecordingPicker) ShowMenu(menu *fyne.Menu, pos fyne.Position, obj f
 }
 func (r *gridRecordingPicker) DismissMenu() {}
 
+// TestFileItem_ContextMenu_CopyPath covers the basic menu pickers other than
+// the dialog get. Items are looked up by label: P4 grew the dialog's menu,
+// and PopUpMenu dismisses itself before running an item, so the actions no
+// longer call DismissMenu themselves.
 func TestFileItem_ContextMenu_CopyPath(t *testing.T) {
 	test.NewApp()
 
@@ -259,21 +261,12 @@ func TestFileItem_ContextMenu_CopyPath(t *testing.T) {
 	if picker.menu == nil {
 		t.Fatal("expected context menu to be shown")
 	}
-	if len(picker.menu.Items) != 2 {
-		t.Fatalf("expected 2 context menu items, got %d", len(picker.menu.Items))
+	if findMenuItem(picker.menu, "Select") == nil {
+		t.Fatal("a multi-select picker's menu should offer Select")
 	}
-
-	copyPathItem := picker.menu.Items[1]
-	if copyPathItem.Action == nil {
-		t.Fatal("expected Copy Path item to have action")
-	}
-	copyPathItem.Action()
-
+	runMenuItem(t, picker.menu, "Copy Path")
 	if picker.copiedURI == nil || picker.copiedURI.String() != uri.String() {
 		t.Fatalf("expected CopyPath to receive %q, got %v", uri.String(), picker.copiedURI)
-	}
-	if picker.dismissCalls != 1 {
-		t.Fatalf("expected menu to be dismissed once after copy action, got %d", picker.dismissCalls)
 	}
 }
 
@@ -333,7 +326,6 @@ func TestFileList_MarqueeSelectionEndPreservesScrollOffset(t *testing.T) {
 				selected:      make(map[string]fyne.URI),
 				allowMultiple: true,
 				view:          tc.view,
-				anchor:        -1,
 			}
 			fl := newFileList(d)
 			d.fileList = fl
@@ -662,94 +654,6 @@ func TestFileList_GridView_ShrinkDoesNotIncreaseColumnsWhenResizeHandlingCatches
 	}
 }
 
-func TestFormatGridFileNameWithMeasure_TruncationKeepsDotsBeforeExtension(t *testing.T) {
-	measure := func(s string) float32 { return float32(utf8.RuneCountInString(s)) }
-
-	got := formatGridFileNameWithMeasure("abcdefghijklmnopqrstuvwxyz.txt", 6, measure)
-	want := "abcdef\n...vwx\nyz.txt"
-	if got != want {
-		t.Fatalf("unexpected formatting:\n got: %q\nwant: %q", got, want)
-	}
-
-	// When the base name is truncated, we always show the dots marker somewhere above the extension.
-	if !strings.Contains(got, "...") {
-		t.Fatalf("expected truncation marker before extension, got %q", got)
-	}
-}
-
-func TestFormatGridFileNameWithMeasure_TruncationKeepsTailBeforeExtension(t *testing.T) {
-	measure := func(s string) float32 { return float32(utf8.RuneCountInString(s)) }
-
-	got := formatGridFileNameWithMeasure("alongtextheresomethingelse.png", 8, measure)
-	if !strings.Contains(got, "...") {
-		t.Fatalf("expected truncation marker, got %q", got)
-	}
-	compact := strings.ReplaceAll(got, "\n", "")
-	if !strings.Contains(compact, "gelse.png") {
-		t.Fatalf("expected preserved tail plus extension, got %q", got)
-	}
-}
-
-func TestFormatGridFileNameWithMeasure_ExtensionCanStayOnSecondLine(t *testing.T) {
-	measure := func(s string) float32 { return float32(utf8.RuneCountInString(s)) }
-
-	got := formatGridFileNameWithMeasure("abcdefghij.txt", 8, measure)
-	want := "abcdefgh\nij.txt"
-	if got != want {
-		t.Fatalf("unexpected formatting:\n got: %q\nwant: %q", got, want)
-	}
-}
-
-func TestFormatGridFileNameWithMeasure_NoExtensionProtectionForDotfiles(t *testing.T) {
-	measure := func(s string) float32 { return float32(utf8.RuneCountInString(s)) }
-
-	// filepath.Ext(".bashrc") == "" so we fall back to standard wrapping.
-	// With width=3, ".bashrc" (7 chars) gets wrapped.
-	name := ".bashrc"
-	got := formatGridFileNameWithMeasure(name, 3, measure)
-	if got == name {
-		t.Fatalf("expected dotfile name to be wrapped/truncated, got %q", got)
-	}
-	// Expected wrapping for width=3: ".ba" then "shr" then "c" -> ".ba\nshr\nc"
-	want := ".ba\nshr\nc"
-	if got != want {
-		t.Fatalf("unexpected formatting for dotfile:\n got: %q\nwant: %q", got, want)
-	}
-}
-
-func TestFormatGridFolderNameWithMeasure_TruncationKeepsTailAndDots(t *testing.T) {
-	measure := func(s string) float32 { return float32(utf8.RuneCountInString(s)) }
-
-	name := "averyverylongfoldername"
-	got := formatGridFolderNameWithMeasure(name, 6, measure)
-	compact := strings.ReplaceAll(got, "\n", "")
-
-	if compact == name {
-		t.Fatalf("expected folder name to be truncated, got %q", got)
-	}
-	if !strings.Contains(compact, "...") {
-		t.Fatalf("expected truncation marker, got %q", got)
-	}
-	if !strings.Contains(compact, "...rname") {
-		t.Fatalf("expected preserved 5-char tail with dots, got %q", got)
-	}
-}
-
-func TestFormatGridFolderNameWithMeasure_NoTruncationWhenFitsThreeLines(t *testing.T) {
-	measure := func(s string) float32 { return float32(utf8.RuneCountInString(s)) }
-
-	name := "foldernamealpha"
-	got := formatGridFolderNameWithMeasure(name, 5, measure)
-	compact := strings.ReplaceAll(got, "\n", "")
-
-	if compact != name {
-		t.Fatalf("expected full folder name to fit across 3 lines, got %q", got)
-	}
-	if strings.Contains(got, "...") {
-		t.Fatalf("did not expect truncation marker when full folder name fits, got %q", got)
-	}
-}
-
 func TestStableGridLabelWidth(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -893,7 +797,7 @@ func TestFileDialog_MarqueeSelectionFocusesListForKeyboard(t *testing.T) {
 		}
 	}
 
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, true).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, true).(*fileDialog)
 	// Render the dialog UI so the list is part of the canvas focus tree.
 	w.SetContent(d.makeUI())
 	d.SetView(ListView)

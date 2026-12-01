@@ -41,14 +41,25 @@ func TestVolumePlacesSortsDeduplicatesAndSkipsInvalidPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	places := volumePlaces([]string{zulu, alpha, zulu, filepath.Join(root, "Missing")})
+	// Building the candidates touches no disk; the missing volume is dropped
+	// once it has been probed.
+	cands := volumeCandidates([]string{zulu, alpha, zulu, filepath.Join(root, "Missing")})
+	if len(cands) != 3 {
+		t.Fatalf("expected 3 unique candidates, got %d", len(cands))
+	}
+	var places []sidebarRow
+	resolveSidebarRows(cands, func(rows []sidebarRow, final bool) {
+		if final {
+			places = rows[1:] // after the Devices header
+		}
+	})
 	if len(places) != 2 {
 		t.Fatalf("expected 2 valid places, got %d", len(places))
 	}
-	if places[0].locName != "Alpha" || places[1].locName != "Zulu" {
-		t.Fatalf("places are not sorted by path: %q, %q", places[0].locName, places[1].locName)
+	if places[0].title != "Alpha" || places[1].title != "Zulu" {
+		t.Fatalf("places are not sorted by path: %q, %q", places[0].title, places[1].title)
 	}
-	if places[0].loc.Path() != alpha || places[1].loc.Path() != zulu {
-		t.Fatalf("unexpected place paths: %q, %q", places[0].loc.Path(), places[1].loc.Path())
+	if places[0].uri.Path() != alpha || places[1].uri.Path() != zulu {
+		t.Fatalf("unexpected place paths: %q, %q", places[0].uri.Path(), places[1].uri.Path())
 	}
 }

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"github.com/alexballas/refyne/v2"
+	fdialog "github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/storage"
 )
 
@@ -20,17 +21,47 @@ const (
 const (
 	fileIconSize       = 64
 	fileInlineIconSize = 24
-	fileIconCellWidth  = fileIconSize * 1.8 // Increased from 1.6 to better fit 3 lines
+	fileIconCellWidth  = fileIconSize * 1.9 // room for two lines of a typical name
 	viewLayoutKey      = "fyne:fileDialogViewLayout"
 	ffmpegPathKey      = "fyne:fileDialogFFmpegPath"
 	showHiddenKey      = "fyne:fileDialogShowHidden"
 	zoomLevelKey       = "fyne:fileDialogZoomLevel"
+	sortOrderKey       = "xfilepicker:sortOrder"
+	foldersFirstKey    = "xfilepicker:foldersFirst"
+	// lastFolderKey is suffixed with the mode (open, save or folder); see
+	// fileDialog.rememberFolder.
+	lastFolderKey = "xfilepicker:lastFolder:"
 )
 
-type favoriteItem struct {
-	locName string
-	locIcon fyne.Resource
-	loc     fyne.ListableURI
+// FileDialog is the dialog the New* constructors return. They keep
+// returning refyne's dialog.Dialog for compatibility, so assert to reach
+// the rest:
+//
+//	d := dialog.NewFileSave(onSave, w).(dialog.FileDialog)
+//	d.SetFileName("report.txt")
+//	d.Show()
+type FileDialog interface {
+	fdialog.Dialog
+
+	// SetLocation sets the folder the dialog shows; before Show, it is the
+	// folder the dialog opens in (instead of the remembered one).
+	SetLocation(dir fyne.ListableURI)
+	// SetFilter shows only the files the filter matches. The footer offers
+	// "All Files" to lift it.
+	SetFilter(filter storage.FileFilter)
+	// SetFileName suggests the name of the file to save.
+	SetFileName(name string)
+	// SetView picks the grid or the list.
+	SetView(view ViewLayout)
+	// SetConfirmText replaces the confirm button's label ("Open", "Save",
+	// "Choose Folder") in every state.
+	SetConfirmText(text string)
+	// SetTitleText replaces the title shown at the left of the toolbar.
+	SetTitleText(text string)
+	// SetRememberLocation controls whether the dialog opens in the folder
+	// last confirmed in a dialog of the same kind (the default), or in the
+	// home folder.
+	SetRememberLocation(remember bool)
 }
 
 // FilePicker is the main interface for the file dialog logic

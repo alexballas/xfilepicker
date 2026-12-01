@@ -62,7 +62,8 @@ func main() {
 	})
 
 	btnSRT := widget.NewButton("Open SRT Files Only", func() {
-		// NewFileOpen gives us the object, so we can call SetFilter before Show
+		// NewFileOpen returns dialog.Dialog; assert FileDialog to configure
+		// it before Show. The footer's chip can lift the filter (All Files).
 		d := dialog.NewFileOpen(func(readers []fyne.URIReadCloser, err error) {
 			if err != nil {
 				label.SetText("Error: " + err.Error())
@@ -77,12 +78,32 @@ func main() {
 				label.SetText("Selected (SRT): " + readers[0].URI().Name())
 				readers[0].Close()
 			}
-		}, w, false) // Single select
+		}, w, false).(dialog.FileDialog) // Single select
 
-		// Since NewFileOpen returns dyne.Dialog, we need to cast to access SetFilter
-		if f, ok := d.(interface{ SetFilter(storage.FileFilter) }); ok {
-			f.SetFilter(storage.NewExtensionFileFilter([]string{".srt"}))
-		}
+		d.SetFilter(storage.NewExtensionFileFilter([]string{".srt"}))
+		d.Show()
+	})
+
+	btnImport := widget.NewButton("Import Photos (filter + custom labels)", func() {
+		d := dialog.NewFileOpen(func(readers []fyne.URIReadCloser, err error) {
+			if err != nil {
+				label.SetText("Error: " + err.Error())
+				return
+			}
+			if readers == nil {
+				label.SetText("Cancelled")
+				return
+			}
+			label.SetText(fmt.Sprintf("Imported %d photos", len(readers)))
+			for _, r := range readers {
+				r.Close()
+			}
+		}, w, true).(dialog.FileDialog)
+
+		d.SetFilter(storage.NewExtensionFileFilter([]string{".jpg", ".jpeg", ".png", ".webp", ".gif"}))
+		d.SetTitleText("Import Photos")
+		d.SetConfirmText("Import")
+		d.SetView(dialog.GridView)
 		d.Show()
 	})
 
@@ -91,6 +112,7 @@ func main() {
 		btnMulti,
 		btnSingle,
 		btnSRT,
+		btnImport,
 		label,
 	))
 

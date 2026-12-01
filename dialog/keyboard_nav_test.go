@@ -28,7 +28,7 @@ func newKeyboardNavDialog(t *testing.T, names ...string) *fileDialog {
 		}
 	}
 
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, true).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, true).(*fileDialog)
 	d.fileList = newFileList(d)
 	d.fileList.setView(ListView)
 
@@ -79,8 +79,8 @@ func TestFileList_KeyboardArrow_SelectsLikeClick(t *testing.T) {
 	if got := selectedIndices(d); !equalInts(got, []int{2}) {
 		t.Fatalf("plain arrow should select only the focused item, got %v", got)
 	}
-	if d.anchor != 2 {
-		t.Fatalf("plain arrow should move the anchor to the focused item, got %d", d.anchor)
+	if got := d.anchorIndex(); got != 2 {
+		t.Fatalf("plain arrow should move the anchor to the focused item, got %d", got)
 	}
 }
 
@@ -94,8 +94,8 @@ func TestFileList_KeyboardShiftArrow_ExtendsRangeFromAnchor(t *testing.T) {
 	if got := selectedIndices(d); !equalInts(got, []int{1, 2, 3}) {
 		t.Fatalf("shift extend should select range 1..3, got %v", got)
 	}
-	if d.anchor != 1 {
-		t.Fatalf("shift extend must not move the anchor, got %d", d.anchor)
+	if got := d.anchorIndex(); got != 1 {
+		t.Fatalf("shift extend must not move the anchor, got %d", got)
 	}
 
 	// Extending further grows the range.
@@ -119,13 +119,13 @@ func TestFileList_KeyboardCtrlArrow_MovesFocusWithoutSelecting(t *testing.T) {
 
 	// Ctrl+arrow moves the focus cursor only; the selection and anchor are left
 	// untouched.
-	d.fileList.navigateFromKeyboard(3, fyne.KeyModifierControl)
+	d.fileList.navigateFromKeyboard(3, cursorModifier)
 
 	if got := selectedIndices(d); !equalInts(got, []int{1}) {
 		t.Fatalf("ctrl move must keep the existing selection, got %v", got)
 	}
-	if d.anchor != 1 {
-		t.Fatalf("ctrl move must not change the anchor, got %d", d.anchor)
+	if got := d.anchorIndex(); got != 1 {
+		t.Fatalf("ctrl move must not change the anchor, got %d", got)
 	}
 }
 
@@ -140,10 +140,16 @@ func TestFileList_ArrowKeyNavigationIsWired(t *testing.T) {
 	}
 
 	// Driving the real widget TypedKey path (the test driver reports no
-	// modifiers, so this is the plain-arrow case) must select the item the
-	// cursor lands on. The highlight starts at item 0, so Down lands on item 1.
+	// modifiers, so this is the plain-arrow case). The cursor starts on item 0
+	// of a fresh folder. P1 deliberately changed the first arrow: with nothing
+	// selected it selects the item under the cursor instead of skipping past it
+	// (it used to select item 1 here). Later arrows move and select as before.
 	d.fileList.list.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
+	if got := selectedIndices(d); !equalInts(got, []int{0}) {
+		t.Fatalf("first arrow with nothing selected should select the cursor item, got %v", got)
+	}
 
+	d.fileList.list.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
 	if got := selectedIndices(d); !equalInts(got, []int{1}) {
 		t.Fatalf("arrow key navigation should select the newly focused item, got %v", got)
 	}
@@ -204,8 +210,8 @@ func TestFileList_ShiftPageDown_ExtendsRangeFromAnchor(t *testing.T) {
 	if got := selectedIndices(d); !equalInts(got, intRange(1, want)) {
 		t.Fatalf("shift page down should extend the selection range, got %v", got)
 	}
-	if d.anchor != 1 {
-		t.Fatalf("shift page down must not move the selection anchor, got %d", d.anchor)
+	if got := d.anchorIndex(); got != 1 {
+		t.Fatalf("shift page down must not move the selection anchor, got %d", got)
 	}
 }
 
@@ -219,7 +225,7 @@ func TestFileList_CtrlPageDown_MovesFocusWithoutSelecting(t *testing.T) {
 	d.Select(1)
 	d.fileList.keyboardFocus = 1
 	want := d.fileList.pageNavigationTarget(1, fyne.KeyPageDown)
-	d.fileList.pageFromKeyboard(fyne.KeyPageDown, fyne.KeyModifierControl)
+	d.fileList.pageFromKeyboard(fyne.KeyPageDown, cursorModifier)
 
 	if got := selectedIndices(d); !equalInts(got, []int{1}) {
 		t.Fatalf("ctrl page down must keep the existing selection, got %v", got)
@@ -282,8 +288,8 @@ func TestFileDialog_SelectAllSelectsVisibleFilteredFiles(t *testing.T) {
 	if len(d.selected) != 2 {
 		t.Fatalf("select all should not include filtered-out files, got %d selected", len(d.selected))
 	}
-	if d.anchor != 1 {
-		t.Fatalf("select all should place the selection anchor on the last visible item, got %d", d.anchor)
+	if got := d.anchorIndex(); got != 1 {
+		t.Fatalf("select all should place the selection anchor on the last visible item, got %d", got)
 	}
 }
 
@@ -299,7 +305,7 @@ func TestFileDialog_SelectAllIgnoredWhenSingleSelect(t *testing.T) {
 		}
 	}
 
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, false).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, false).(*fileDialog)
 	d.fileList = newFileList(d)
 	d.fileList.setView(ListView)
 
@@ -315,21 +321,40 @@ func TestFileDialog_SelectAllIgnoredWhenSingleSelect(t *testing.T) {
 	}
 }
 
-func TestFileDialog_SelectAllCanvasShortcutSelectsAll(t *testing.T) {
-	d := newKeyboardNavDialog(t, "a.txt", "b.txt", "c.txt")
-	d.registerShortcuts()
-	defer d.unregisterShortcuts()
+// TestFileDialog_SelectAllWithNothingFocused: P4 stopped registering Select
+// All on the host's canvas (RemoveShortcut on Hide would delete a host
+// app's own Ctrl+A). With nothing focused (a click on a scroll bar), the
+// key-down hook hands the keyboard to the view first, so the shortcut that
+// follows reaches the view's TypedShortcut.
+func TestFileDialog_SelectAllWithNothingFocused(t *testing.T) {
+	d, _ := openTreeDialog(t, openDialogModeFile, "a.txt", "b.txt", "c.txt")
+	d.allowMultiple = true
+	c := d.focusCanvas()
+	c.Unfocus()
 
-	c, ok := d.parent.Canvas().(interface {
-		TypedShortcut(fyne.Shortcut)
-	})
-	if !ok {
-		t.Fatalf("test canvas cannot dispatch shortcuts")
+	d.keyDownHook(&fyne.KeyEvent{Name: fyne.KeyA})
+	focused, ok := c.Focused().(fyne.Shortcutable)
+	if !ok || c.Focused() != activeView(d) {
+		t.Fatalf("a key pressed with nothing focused should give the view the keyboard, got %T", c.Focused())
 	}
-	c.TypedShortcut(&fyne.ShortcutSelectAll{})
-
+	focused.TypedShortcut(&fyne.ShortcutSelectAll{})
 	if got := selectedIndices(d); !equalInts(got, []int{0, 1, 2}) {
 		t.Fatalf("select all shortcut should select every visible item, got %v", got)
+	}
+}
+
+func TestFileDialog_HostCanvasShortcutsSurviveTheDialog(t *testing.T) {
+	w := newTestWindow(t)
+	hostCalls := 0
+	w.Canvas().AddShortcut(&fyne.ShortcutSelectAll{}, func(fyne.Shortcut) { hostCalls++ })
+
+	d := NewFileOpen(closeReaders, w, true).(*fileDialog)
+	showDialogAt(t, d, makeTree(t, "a.txt"))
+	d.Hide()
+
+	w.Canvas().(fyne.Shortcutable).TypedShortcut(&fyne.ShortcutSelectAll{})
+	if hostCalls != 1 {
+		t.Fatalf("the host's Ctrl+A must still work after the dialog closed, ran %d times", hostCalls)
 	}
 }
 

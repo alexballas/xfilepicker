@@ -12,7 +12,7 @@ The primary logic resides in the `dialog` package.
 - **`file.go` / `base.go`**: (Verify exact filename) Base structures for the file dialog.
 
 ### Caching Strategy
-- **Disk Cache**: Located in `os.UserCacheDir()`. Uses SHA256 hashing of file path + mod time + partal content.
+- **Disk Cache**: Located in `os.UserCacheDir()/xfilepicker/thumbnails-v2`. Uses SHA256 hashing of absolute path + size + mod time (no content read). Opaque thumbnails are JPEG, transparent ones PNG.
 - **Memory Cache**: "Zero-delay" rendering for recently viewed items.
 
 ### Features to Maintain

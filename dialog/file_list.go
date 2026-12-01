@@ -1,19 +1,16 @@
 package dialog
 
 import (
-	"os"
-	"path/filepath"
+	"cmp"
+	"math"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/alexballas/refyne/v2"
-	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/driver/desktop"
-	"github.com/alexballas/refyne/v2/fancyfs"
-	"github.com/alexballas/refyne/v2/lang"
-	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
 	"github.com/alexballas/refyne/v2/widget"
 )
@@ -29,8 +26,13 @@ type fileList struct {
 	filtered     []fyne.URI
 	activeFilter string
 
+	// entries caches the metadata of every listed URI, keyed by uri.String().
+	// setEntries fills it from the background listing; see entry.
+	entries map[string]*fileEntry
+
 	// Sorting
-	sortOrder FileSortOrder
+	sortOrder    FileSortOrder
+	foldersFirst bool
 
 	// Cached widgets
 	grid    *pageGridWrap
@@ -41,6 +43,9 @@ type fileList struct {
 	lastDragSelection []int
 	lastDragTime      time.Time
 	dragSelecting     bool
+	// dragBase is the selection a Ctrl/Cmd- or Shift-drag adds to (nil for
+	// a plain drag, which replaces the selection).
+	dragBase []int
 
 	dragStartContent fyne.Position
 	dragCurViewport  fyne.Position
@@ -53,6 +58,26 @@ type fileList struct {
 	lastGridViewportWidth float32
 	gridCols              int
 	keyboardFocus         int
+
+	// viewFocused tracks whether the list or grid holds keyboard focus, and
+	// focusVisible whether the keyboard (rather than the pointer) was used
+	// last; the focus ring shows only when both are true.
+	viewFocused  bool
+	focusVisible bool
+	// searchHint shows the ring on the cursor item while the user types a
+	// search, marking the match Return or Down will pick.
+	searchHint bool
+
+	// live holds the cells either view has bound, so selection changes
+	// repaint the cells in place (refreshSelection) instead of re-running
+	// UpdateItem for the whole view. Cells join it in UpdateItem and leave it
+	// when refyne destroys their renderer: the views pool unused cells in a
+	// sync.Pool, so a cell dropped from the pool must not be kept alive here.
+	live map[*fileItem]struct{}
+
+	// clicks is shared by every cell of both views so double-click detection
+	// follows the file under the pointer rather than the recycled cell.
+	clicks *clickTracker
 }
 
 const (
@@ -61,6 +86,7 @@ const (
 	autoScrollMaxFrame             = 50 * time.Millisecond
 )
 
+// FileSortOrder is a sort field combined with a direction.
 type FileSortOrder int
 
 const (
@@ -70,47 +96,83 @@ const (
 	SortSizeDesc
 	SortDateAsc
 	SortDateDesc
+	SortKindAsc
+	SortKindDesc
+)
 
+const (
 	SortFirstModified = SortDateAsc
 	SortLastModified  = SortDateDesc
 )
 
-type fileSortKey struct {
-	name       string
-	isDir      bool
-	modTime    time.Time
-	hasModTime bool
+// sortField is what the listing is ordered by, independent of direction.
+type sortField int
+
+const (
+	sortByName sortField = iota
+	sortBySize
+	sortByDate
+	sortByKind
+)
+
+// sortOrderFor combines a field and a direction. The FileSortOrder values are
+// laid out as ascending/descending pairs per field.
+func sortOrderFor(field sortField, ascending bool) FileSortOrder {
+	order := FileSortOrder(field) * 2
+	if !ascending {
+		order++
+	}
+	return order
 }
+
+func (o FileSortOrder) field() sortField { return sortField(o / 2) }
+func (o FileSortOrder) ascending() bool  { return o%2 == 0 }
+
+func (o FileSortOrder) valid() bool { return o >= SortNameAsc && o <= SortKindDesc }
 
 func newFileList(p FilePicker) *fileList {
 	f := &fileList{
 		picker:        p,
 		sortOrder:     SortNameAsc,
+		foldersFirst:  true,
 		zoom:          1.0,
 		keyboardFocus: 0,
+		clicks:        &clickTracker{},
+		live:          make(map[*fileItem]struct{}),
 	}
 
 	f.overlay = newSelectionOverlay(nil, f.onSelectionDrag, f.onSelectionEnd)
+	f.overlay.onClick = f.wobbleClick
 
 	itemSize := func(view ViewLayout, zoom float32) fyne.Size {
 		return f.itemSizeWithZoom(view, zoom)
 	}
+	createItem := func() fyne.CanvasObject {
+		item := newFileItem(f.picker, f.getZoom, itemSize)
+		item.clicks = f.clicks
+		item.lookup = f.entry
+		item.onDestroy = func() { delete(f.live, item) }
+		return item
+	}
+	updateItem := func(id int, o fyne.CanvasObject) {
+		item := o.(*fileItem)
+		item.id = id
+		f.live[item] = struct{}{}
+		if id < len(f.filtered) {
+			u := f.filtered[id]
+			item.setURI(u, f.view)
+			item.setVisual(f.visualFor(id, u))
+		}
+	}
 
 	f.grid = newPageGridWrap(
 		func() int { return len(f.filtered) },
-		func() fyne.CanvasObject { return newFileItem(f.picker, f.getZoom, itemSize) },
-		func(id widget.GridWrapItemID, o fyne.CanvasObject) {
-			item := o.(*fileItem)
-			item.id = int(id)
-			if item.id < len(f.filtered) {
-				item.setURI(f.filtered[item.id], f.view)
-				item.setSelected(f.picker.IsSelected(f.filtered[item.id]))
-			}
-		},
+		createItem,
+		func(id widget.GridWrapItemID, o fyne.CanvasObject) { updateItem(int(id), o) },
 		f.pageFromKeyboard,
-		f.selectAllFromShortcut,
 	)
 	f.grid.StretchItems = true
+	f.grid.onFocusChanged = f.setViewFocused
 	f.grid.OnSelected = func(id widget.GridWrapItemID) {
 		// Space on the keyboard-focused item triggers the GridWrap's own
 		// single-item selection. Discard that internal highlight and route the
@@ -122,22 +184,22 @@ func newFileList(p FilePicker) *fileList {
 	f.grid.OnReturn = func(widget.GridWrapItemID) { f.confirmFromKeyboard() }
 	f.grid.OnKeyboardNavigated = f.navigateFromKeyboard
 	f.grid.OnTypedRune = f.searchFromKeyboard
-	f.grid.OnEscape = f.cancelSearchFromKeyboard
+	f.grid.onArrowKey = f.selectCursorIfNothingSelected
+	f.grid.onKey = f.typedKey
+	f.grid.onShortcut = f.typedShortcut
+	f.grid.onTapped = func(fyne.Position) { f.backgroundTapped() }
+	f.grid.onTappedSecondary = func(pos fyne.Position) { f.openBackgroundMenu(pos, f.grid) }
 
 	f.list = newPageList(
 		func() int { return len(f.filtered) },
-		func() fyne.CanvasObject { return newFileItem(f.picker, f.getZoom, itemSize) },
-		func(id widget.ListItemID, o fyne.CanvasObject) {
-			item := o.(*fileItem)
-			item.id = id
-			if item.id < len(f.filtered) {
-				item.setURI(f.filtered[item.id], f.view)
-				item.setSelected(f.picker.IsSelected(f.filtered[item.id]))
-			}
-		},
+		createItem,
+		updateItem,
 		f.pageFromKeyboard,
-		f.selectAllFromShortcut,
 	)
+	// Rows are separated by space alone; a contiguous selection is drawn as
+	// one block across the gaps (see fileItem.layoutDecorations).
+	f.list.HideSeparators = true
+	f.list.onFocusChanged = f.setViewFocused
 	f.list.OnSelected = func(id widget.ListItemID) {
 		// See the GridWrap OnSelected above: keep keyboard selection unified
 		// with the picker and avoid a stale widget-owned highlight.
@@ -147,7 +209,28 @@ func newFileList(p FilePicker) *fileList {
 	f.list.OnReturn = func(widget.ListItemID) { f.confirmFromKeyboard() }
 	f.list.OnKeyboardNavigated = f.navigateFromKeyboard
 	f.list.OnTypedRune = f.searchFromKeyboard
-	f.list.OnEscape = f.cancelSearchFromKeyboard
+	f.list.onArrowKey = f.selectCursorIfNothingSelected
+	f.list.onKey = f.typedKey
+	f.list.onShortcut = f.typedShortcut
+	// The list's rows are separated by a thin gap that belongs to the list:
+	// a click there counts as one on the row, not beside the items.
+	f.list.onTapped = func(pos fyne.Position) {
+		id := f.listRowAt(pos)
+		if id < 0 {
+			f.backgroundTapped()
+			return
+		}
+		if cell := f.cellFor(id); cell != nil {
+			cell.click(mouseModifiers())
+		}
+	}
+	f.list.onTappedSecondary = func(pos fyne.Position) {
+		if id := f.listRowAt(pos); id >= 0 {
+			f.itemMenuAt(id, pos)
+			return
+		}
+		f.openBackgroundMenu(pos, f.list)
+	}
 
 	f.content = container.NewScroll(nil)
 	return f
@@ -155,12 +238,25 @@ func newFileList(p FilePicker) *fileList {
 
 type pageList struct {
 	widget.List
-	onPageKey   func(fyne.KeyName, fyne.KeyModifier)
-	onSelectAll func()
+	onPageKey func(fyne.KeyName, fyne.KeyModifier)
+	// onArrowKey runs before the List moves its cursor for an arrow key; when
+	// it reports true the key is consumed and the cursor stays put.
+	onArrowKey func() bool
+	// onKey gets every key first and reports whether it took it.
+	onKey func(*fyne.KeyEvent) bool
+	// onFocusChanged reports keyboard focus arriving and leaving.
+	onFocusChanged func(bool)
+	// onShortcut gets the shortcuts (List handles none itself).
+	onShortcut func(fyne.Shortcut)
+	// onTapped and onTappedSecondary get clicks on the empty space around
+	// the items; the items themselves sit above the list and take theirs.
+	onTapped          func(fyne.Position)
+	onTappedSecondary func(fyne.Position)
+	cursorShown       bool
 }
 
-func newPageList(length func() int, createItem func() fyne.CanvasObject, updateItem func(widget.ListItemID, fyne.CanvasObject), onPageKey func(fyne.KeyName, fyne.KeyModifier), onSelectAll func()) *pageList {
-	l := &pageList{onPageKey: onPageKey, onSelectAll: onSelectAll}
+func newPageList(length func() int, createItem func() fyne.CanvasObject, updateItem func(widget.ListItemID, fyne.CanvasObject), onPageKey func(fyne.KeyName, fyne.KeyModifier)) *pageList {
+	l := &pageList{onPageKey: onPageKey}
 	l.Length = length
 	l.CreateItem = createItem
 	l.UpdateItem = updateItem
@@ -184,12 +280,18 @@ func (l *pageList) TypedKey(event *fyne.KeyEvent) {
 	if l.handlePageKey(event.Name, currentKeyboardModifiers()) {
 		return
 	}
-	l.List.TypedKey(event)
+	if l.onKey != nil && l.onKey(event) {
+		return
+	}
+	if isArrowKey(event.Name) && l.onArrowKey != nil && l.onArrowKey() {
+		return
+	}
+	withArrowOnlyNavigation(event.Name, &l.OnKeyboardNavigated, func() { l.List.TypedKey(event) })
 }
 
 func (l *pageList) KeyDown(event *fyne.KeyEvent) {
 	modifiers := currentKeyboardModifiers()
-	if modifiers&fyne.KeyModifierControl == 0 {
+	if modifiers&cursorModifier == 0 {
 		return
 	}
 	l.handlePageKey(event.Name, modifiers)
@@ -197,12 +299,50 @@ func (l *pageList) KeyDown(event *fyne.KeyEvent) {
 
 func (l *pageList) KeyUp(*fyne.KeyEvent) {}
 
-func (l *pageList) TypedShortcut(shortcut fyne.Shortcut) {
-	if _, ok := shortcut.(*fyne.ShortcutSelectAll); ok {
-		if l.onSelectAll != nil {
-			l.onSelectAll()
-		}
+// FocusGained and FocusLost report the focus; the List's own cursor
+// highlight follows through showCursor (see fileList.syncCursorHighlight).
+func (l *pageList) FocusGained() {
+	if l.onFocusChanged != nil {
+		l.onFocusChanged(true)
+	}
+}
+
+func (l *pageList) FocusLost() {
+	if l.onFocusChanged != nil {
+		l.onFocusChanged(false)
+	}
+	l.showCursor(false)
+}
+
+// showCursor turns the List's highlight of its cursor item on or off. The
+// List draws it only between its FocusGained and FocusLost.
+func (l *pageList) showCursor(on bool) {
+	if on == l.cursorShown {
 		return
+	}
+	l.cursorShown = on
+	if on {
+		l.List.FocusGained()
+	} else {
+		l.List.FocusLost()
+	}
+}
+
+func (l *pageList) TypedShortcut(shortcut fyne.Shortcut) {
+	if l.onShortcut != nil {
+		l.onShortcut(shortcut)
+	}
+}
+
+func (l *pageList) Tapped(ev *fyne.PointEvent) {
+	if l.onTapped != nil {
+		l.onTapped(ev.Position)
+	}
+}
+
+func (l *pageList) TappedSecondary(ev *fyne.PointEvent) {
+	if l.onTappedSecondary != nil {
+		l.onTappedSecondary(ev.Position)
 	}
 }
 
@@ -218,12 +358,19 @@ func (l *pageList) handlePageKey(name fyne.KeyName, modifiers fyne.KeyModifier) 
 
 type pageGridWrap struct {
 	widget.GridWrap
-	onPageKey   func(fyne.KeyName, fyne.KeyModifier)
-	onSelectAll func()
+	onPageKey func(fyne.KeyName, fyne.KeyModifier)
+	// The callbacks mirror pageList's.
+	onArrowKey        func() bool
+	onKey             func(*fyne.KeyEvent) bool
+	onFocusChanged    func(bool)
+	onShortcut        func(fyne.Shortcut)
+	onTapped          func(fyne.Position)
+	onTappedSecondary func(fyne.Position)
+	cursorShown       bool
 }
 
-func newPageGridWrap(length func() int, createItem func() fyne.CanvasObject, updateItem func(widget.GridWrapItemID, fyne.CanvasObject), onPageKey func(fyne.KeyName, fyne.KeyModifier), onSelectAll func()) *pageGridWrap {
-	g := &pageGridWrap{onPageKey: onPageKey, onSelectAll: onSelectAll}
+func newPageGridWrap(length func() int, createItem func() fyne.CanvasObject, updateItem func(widget.GridWrapItemID, fyne.CanvasObject), onPageKey func(fyne.KeyName, fyne.KeyModifier)) *pageGridWrap {
+	g := &pageGridWrap{onPageKey: onPageKey}
 	g.Length = length
 	g.CreateItem = createItem
 	g.UpdateItem = updateItem
@@ -247,12 +394,25 @@ func (g *pageGridWrap) TypedKey(event *fyne.KeyEvent) {
 	if g.handlePageKey(event.Name, currentKeyboardModifiers()) {
 		return
 	}
-	g.GridWrap.TypedKey(event)
+	if g.onKey != nil && g.onKey(event) {
+		return
+	}
+	if isArrowKey(event.Name) {
+		// GridWrap's Down clamps the cursor to Length()-1, which parks it on -1
+		// in an empty folder and then asks UpdateItem to render item -1.
+		if g.Length == nil || g.Length() == 0 {
+			return
+		}
+		if g.onArrowKey != nil && g.onArrowKey() {
+			return
+		}
+	}
+	withArrowOnlyNavigation(event.Name, &g.OnKeyboardNavigated, func() { g.GridWrap.TypedKey(event) })
 }
 
 func (g *pageGridWrap) KeyDown(event *fyne.KeyEvent) {
 	modifiers := currentKeyboardModifiers()
-	if modifiers&fyne.KeyModifierControl == 0 {
+	if modifiers&cursorModifier == 0 {
 		return
 	}
 	g.handlePageKey(event.Name, modifiers)
@@ -260,12 +420,47 @@ func (g *pageGridWrap) KeyDown(event *fyne.KeyEvent) {
 
 func (g *pageGridWrap) KeyUp(*fyne.KeyEvent) {}
 
-func (g *pageGridWrap) TypedShortcut(shortcut fyne.Shortcut) {
-	if _, ok := shortcut.(*fyne.ShortcutSelectAll); ok {
-		if g.onSelectAll != nil {
-			g.onSelectAll()
-		}
+// FocusGained, FocusLost and showCursor mirror pageList's.
+func (g *pageGridWrap) FocusGained() {
+	if g.onFocusChanged != nil {
+		g.onFocusChanged(true)
+	}
+}
+
+func (g *pageGridWrap) FocusLost() {
+	if g.onFocusChanged != nil {
+		g.onFocusChanged(false)
+	}
+	g.showCursor(false)
+}
+
+func (g *pageGridWrap) showCursor(on bool) {
+	if on == g.cursorShown {
 		return
+	}
+	g.cursorShown = on
+	if on {
+		g.GridWrap.FocusGained()
+	} else {
+		g.GridWrap.FocusLost()
+	}
+}
+
+func (g *pageGridWrap) TypedShortcut(shortcut fyne.Shortcut) {
+	if g.onShortcut != nil {
+		g.onShortcut(shortcut)
+	}
+}
+
+func (g *pageGridWrap) Tapped(ev *fyne.PointEvent) {
+	if g.onTapped != nil {
+		g.onTapped(ev.Position)
+	}
+}
+
+func (g *pageGridWrap) TappedSecondary(ev *fyne.PointEvent) {
+	if g.onTappedSecondary != nil {
+		g.onTappedSecondary(ev.Position)
 	}
 }
 
@@ -279,7 +474,57 @@ func (g *pageGridWrap) handlePageKey(name fyne.KeyName, modifiers fyne.KeyModifi
 	return true
 }
 
-func currentKeyboardModifiers() fyne.KeyModifier {
+// withArrowOnlyNavigation runs handle (the embedded widget's TypedKey) with the
+// widget's OnKeyboardNavigated callback detached unless name is an arrow key.
+// The widgets report navigation whenever their highlight differs after a key,
+// but Return and Escape can reload or re-filter the listing, which parks the
+// highlight on the first item; that reset must not be mistaken for the user
+// arrowing there (it would select an item they never chose).
+func withArrowOnlyNavigation(name fyne.KeyName, onNavigated *func(int, fyne.KeyModifier), handle func()) {
+	if !isArrowKey(name) {
+		saved := *onNavigated
+		*onNavigated = nil
+		defer func() { *onNavigated = saved }()
+	}
+	handle()
+}
+
+func isArrowKey(name fyne.KeyName) bool {
+	switch name {
+	case fyne.KeyUp, fyne.KeyDown, fyne.KeyLeft, fyne.KeyRight:
+		return true
+	}
+	return false
+}
+
+// mouseModifiers is currentKeyboardModifiers as the driver reports them on
+// mouse events: on macOS it reports Cmd as Control there (Control-click
+// itself becomes a secondary click).
+func mouseModifiers() fyne.KeyModifier {
+	mods := currentKeyboardModifiers()
+	if runtime.GOOS == "darwin" && mods&fyne.KeyModifierSuper != 0 {
+		mods = mods&^fyne.KeyModifierSuper | fyne.KeyModifierControl
+	}
+	return mods
+}
+
+// cellFor returns the cell showing item id in the active view, if any.
+func (f *fileList) cellFor(id int) *fileItem {
+	if id < 0 || id >= len(f.filtered) {
+		return nil
+	}
+	key := f.filtered[id].String()
+	for item := range f.live {
+		if item.id == id && item.currentView == f.view && item.uri != nil && item.uri.String() == key && item.Visible() {
+			return item
+		}
+	}
+	return nil
+}
+
+// currentKeyboardModifiers reports the modifiers held, or none on drivers
+// that do not track them (mobile, tests; which replace it).
+var currentKeyboardModifiers = func() fyne.KeyModifier {
 	if app := fyne.CurrentApp(); app != nil {
 		if drv, ok := app.Driver().(desktop.Driver); ok {
 			return drv.CurrentKeyModifiers()
@@ -289,10 +534,14 @@ func currentKeyboardModifiers() fyne.KeyModifier {
 }
 
 var (
-	_ desktop.Keyable   = (*pageList)(nil)
-	_ desktop.Keyable   = (*pageGridWrap)(nil)
-	_ fyne.Shortcutable = (*pageList)(nil)
-	_ fyne.Shortcutable = (*pageGridWrap)(nil)
+	_ desktop.Keyable        = (*pageList)(nil)
+	_ desktop.Keyable        = (*pageGridWrap)(nil)
+	_ fyne.Shortcutable      = (*pageList)(nil)
+	_ fyne.Shortcutable      = (*pageGridWrap)(nil)
+	_ fyne.Tappable          = (*pageList)(nil)
+	_ fyne.Tappable          = (*pageGridWrap)(nil)
+	_ fyne.SecondaryTappable = (*pageList)(nil)
+	_ fyne.SecondaryTappable = (*pageGridWrap)(nil)
 )
 
 // selectFromKeyboard routes a selection originating from the underlying
@@ -306,13 +555,356 @@ func (f *fileList) selectFromKeyboard(id int) {
 		return
 	}
 	f.keyboardFocus = id
+	f.setFocusVisible(true)
 	f.picker.ToggleSelection(id)
 }
 
-func (f *fileList) selectAllFromShortcut() {
-	if fd, ok := f.picker.(*fileDialog); ok {
-		fd.SelectAll()
+// selectCursorIfNothingSelected handles an arrow key pressed while nothing is
+// selected, typically right after entering a folder. Rather than moving the
+// cursor away from the item the user can see it parked on, the first arrow
+// selects that item (as Nautilus and Finder do); later arrows move as usual.
+// It reports whether the key was consumed. Pickers that cannot report their
+// selection (test doubles) keep the plain widget behaviour.
+func (f *fileList) selectCursorIfNothingSelected() bool {
+	p, ok := f.picker.(interface{ hasSelection() bool })
+	if !ok || p.hasSelection() || len(f.filtered) == 0 {
+		return false
 	}
+	id := clampIndex(f.keyboardFocus, len(f.filtered))
+	f.keyboardFocus = id
+	f.setFocusVisible(true)
+	f.picker.Select(id)
+	return true
+}
+
+// pickerHasSelection reports whether the picker currently has anything
+// selected. Pickers that cannot tell are treated as having no selection.
+func (f *fileList) pickerHasSelection() bool {
+	p, ok := f.picker.(interface{ hasSelection() bool })
+	return ok && p.hasSelection()
+}
+
+// indexOf returns the position of the item whose URI string is key in the
+// visible (filtered) items, or -1.
+func (f *fileList) indexOf(key string) int {
+	if key == "" {
+		return -1
+	}
+	for i, u := range f.filtered {
+		if u.String() == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// cursorKey returns the URI string of the item under the keyboard cursor, or ""
+// when the view is empty. Indices go stale whenever f.filtered is rebuilt or
+// reordered, so callers capture this before and re-resolve it afterwards.
+func (f *fileList) cursorKey() string {
+	if f.keyboardFocus < 0 || f.keyboardFocus >= len(f.filtered) {
+		return ""
+	}
+	return f.filtered[f.keyboardFocus].String()
+}
+
+// reconcileCursor re-points the keyboard cursor after f.filtered was rebuilt or
+// reordered. While something is selected the cursor follows the item it was on
+// (keeping the user's context across a sort or a narrowing search) and that
+// item is scrolled into view; otherwise the cursor returns to the first item.
+func (f *fileList) reconcileCursor(prevKey string) {
+	if f.pickerHasSelection() {
+		if id := f.indexOf(prevKey); id >= 0 {
+			f.setKeyboardHighlight(id)
+			return
+		}
+	}
+	f.resetCursor()
+}
+
+// resetCursor parks the keyboard cursor on the first item and scrolls both
+// views back to the top. Both views are updated so toggling the view later
+// does not resurrect a cursor from an earlier listing.
+func (f *fileList) resetCursor() {
+	f.keyboardFocus = 0
+	// SetHighlight is a no-op when the cursor is already on 0, and
+	// ScrollToOffset (unlike ScrollToTop) is safe before the first render.
+	if f.list != nil {
+		if len(f.filtered) > 0 {
+			f.list.SetHighlight(0)
+		}
+		f.list.ScrollToOffset(0)
+	}
+	if f.grid != nil {
+		if len(f.filtered) > 0 {
+			f.grid.SetHighlight(0)
+		}
+		f.grid.ScrollToOffset(0)
+	}
+}
+
+// typedShortcut handles a shortcut typed in the list or grid: the dialog's
+// commands (Ctrl+A, Ctrl+L, Alt+Up...) first, then the Ctrl navigation
+// keys. refyne turns every Ctrl/Alt/Cmd combination into a shortcut, so
+// Ctrl+arrows never reach TypedKey.
+func (f *fileList) typedShortcut(s fyne.Shortcut) {
+	if forwardShortcut(f.picker, s) {
+		return
+	}
+	if ks, ok := s.(fyne.KeyboardShortcut); ok {
+		f.navigateShortcut(ks.Key(), ks.Mod())
+	}
+}
+
+// cursorModifier moves the keyboard cursor without touching the selection
+// (see navigateShortcut): Ctrl, or Option on macOS, where Cmd with the
+// arrows is Finder's navigation (⌘↑ parent, ⌘↓ open) and Control with them
+// switches Spaces.
+var cursorModifier = func() fyne.KeyModifier {
+	if runtime.GOOS == "darwin" {
+		return fyne.KeyModifierAlt
+	}
+	return fyne.KeyModifierControl
+}()
+
+// navigateShortcut handles the cursor modifier's navigation keys: the
+// arrows, Home and End move the keyboard cursor without touching the
+// selection, or with Shift also held extend it; Ctrl+Space (⌥Space on
+// macOS) toggles the item under the cursor. On macOS ⌘↓ opens the
+// selection, as in Finder.
+func (f *fileList) navigateShortcut(key fyne.KeyName, mods fyne.KeyModifier) {
+	if runtime.GOOS == "darwin" && key == fyne.KeyDown && mods == fyne.KeyModifierSuper {
+		if fd, ok := f.picker.(*fileDialog); ok {
+			fd.confirmFromKeyboard()
+		}
+		return
+	}
+	cmd := cursorModifier
+	if mods&cmd == 0 || mods&^(cmd|fyne.KeyModifierShift) != 0 {
+		return
+	}
+	n := len(f.filtered)
+	cur := clampIndex(f.keyboardFocus, n)
+	step := 1
+	if f.view == GridView && f.grid != nil {
+		step = max(1, f.grid.ColumnCount())
+	}
+	target := cur
+	switch key {
+	case fyne.KeySpace:
+		if mods == cmd && n > 0 {
+			f.keyboardFocus = cur
+			f.setFocusVisible(true)
+			f.picker.ToggleSelection(cur)
+		}
+		return
+	case fyne.KeyUp:
+		target -= step
+	case fyne.KeyDown:
+		target += step
+	case fyne.KeyLeft, fyne.KeyRight:
+		if f.view != GridView {
+			return
+		}
+		target--
+		if key == fyne.KeyRight {
+			target += 2
+		}
+	case fyne.KeyHome:
+		target = 0
+	case fyne.KeyEnd:
+		target = n - 1
+	default:
+		return
+	}
+	if n > 0 {
+		f.jumpFromKeyboard(clampIndex(target, n), mods)
+	}
+}
+
+// typedKey handles the keys the list and grid widgets have no use for: Home
+// and End, the context menu keys, and the dialog's own (Escape, F5,
+// Backspace). It reports whether it took the key.
+func (f *fileList) typedKey(ev *fyne.KeyEvent) bool {
+	mods := currentKeyboardModifiers()
+	switch {
+	case ev.Name == fyne.KeyHome || ev.Name == fyne.KeyEnd:
+		if n := len(f.filtered); n > 0 {
+			target := 0
+			if ev.Name == fyne.KeyEnd {
+				target = n - 1
+			}
+			f.jumpFromKeyboard(target, mods)
+		}
+		return true
+	case isContextMenuKey(ev.Name, mods):
+		f.contextMenuFromKeyboard()
+		return true
+	}
+	switch ev.Name {
+	case fyne.KeySpace, fyne.KeyReturn, fyne.KeyEnter, fyne.KeyUp, fyne.KeyDown, fyne.KeyLeft, fyne.KeyRight:
+		return false // the widget's own
+	}
+	return forwardKey(f.picker, ev)
+}
+
+// jumpFromKeyboard moves the keyboard cursor to target and applies the
+// modifiers as an arrow key would (select, extend, or move only).
+func (f *fileList) jumpFromKeyboard(target int, mods fyne.KeyModifier) {
+	f.setKeyboardHighlight(target)
+	f.navigateFromKeyboard(target, mods)
+}
+
+// backgroundTapped handles a click on the empty space around the items: as
+// in file managers it deselects everything, and the view takes the keyboard.
+func (f *fileList) backgroundTapped() {
+	fd, ok := f.picker.(*fileDialog)
+	if !ok {
+		return
+	}
+	f.setFocusVisible(false)
+	fd.clearSelection()
+	if c := fd.focusCanvas(); c != nil {
+		f.focusActiveView(c)
+	}
+}
+
+// openBackgroundMenu opens the folder's context menu at pos in view.
+func (f *fileList) openBackgroundMenu(pos fyne.Position, view fyne.CanvasObject) {
+	fd, ok := f.picker.(*fileDialog)
+	if !ok {
+		return
+	}
+	f.setFocusVisible(false)
+	if c := fd.focusCanvas(); c != nil {
+		f.focusActiveView(c)
+	}
+	fd.showBackgroundMenu(pos, view)
+}
+
+// contextMenuFromKeyboard opens the context menu of the item under the
+// keyboard cursor (Shift+F10 or the Menu key), just below it, or the
+// folder's when it is empty.
+func (f *fileList) contextMenuFromKeyboard() {
+	fd, ok := f.picker.(*fileDialog)
+	if !ok {
+		return
+	}
+	view := f.activeView()
+	if len(f.filtered) == 0 {
+		pad := theme.Padding() * 2
+		fd.ShowMenu(fd.backgroundMenu(), fyne.NewPos(pad, pad), view)
+		return
+	}
+	id := clampIndex(f.keyboardFocus, len(f.filtered))
+	fd.selectForMenu(id) // also scrolls it into view
+	f.setFocusVisible(true)
+	pos, size := f.cellRect(id)
+	at := fyne.NewPos(pos.X+size.Width/2, pos.Y+size.Height*0.75)
+	if f.view != GridView {
+		// Under the start of the name rather than mid-row.
+		iconPos, iconSize := iconRect(size, ListView, f.getZoom())
+		at.X = pos.X + iconPos.X + iconSize.Width + theme.Padding()
+	}
+	fd.ShowMenu(fd.itemMenu(f.entry(f.filtered[id])), at, view)
+}
+
+// listRowAt returns the list row whose band (the row and the gap below it)
+// contains pos, a point in the list, or -1 below the last row.
+func (f *fileList) listRowAt(pos fyne.Position) int {
+	step := f.itemSizeWithZoom(ListView, f.getZoom()).Height + f.list.Theme().Size(theme.SizeNamePadding)
+	y := pos.Y + f.list.GetScrollOffset()
+	if y < 0 || step <= 0 {
+		return -1
+	}
+	if id := int(y / step); id < len(f.filtered) {
+		return id
+	}
+	return -1
+}
+
+// itemMenuAt opens item id's context menu at pos in the active view, as a
+// right-click on its cell does.
+func (f *fileList) itemMenuAt(id int, pos fyne.Position) {
+	fd, ok := f.picker.(*fileDialog)
+	if !ok {
+		return
+	}
+	f.setFocusVisible(false)
+	fd.selectForMenu(id)
+	fd.ShowMenu(fd.itemMenu(f.entry(f.filtered[id])), pos, f.activeView())
+}
+
+// cellRect returns where item id is drawn in the active view, relative to
+// the view and after scrolling, using the same geometry as the marquee.
+func (f *fileList) cellRect(id int) (fyne.Position, fyne.Size) {
+	item := f.getItemSize()
+	offset := f.currentScrollOffset()
+	if f.view != GridView {
+		pad := f.list.Theme().Size(theme.SizeNamePadding)
+		return fyne.NewPos(0, float32(id)*(item.Height+pad)-offset), fyne.NewSize(f.list.Size().Width, item.Height)
+	}
+	pad := f.grid.Theme().Size(theme.SizeNamePadding)
+	cols := max(1, f.grid.ColumnCount())
+	width := item.Width
+	if f.grid.StretchItems {
+		width = gridStretchedCellWidth(item.Width, f.grid.Size().Width, pad, cols)
+	}
+	row, col := id/cols, id%cols
+	return fyne.NewPos(float32(col)*(width+pad), float32(row)*(item.Height+pad)-offset), fyne.NewSize(width, item.Height)
+}
+
+// cellAt returns the item drawn at pos in the active view (relative to the
+// view, after scrolling), or -1 for the space around and between items.
+func (f *fileList) cellAt(pos fyne.Position) int {
+	id := -1
+	if f.view == GridView {
+		item := f.getItemSize()
+		pad := f.grid.Theme().Size(theme.SizeNamePadding)
+		cols := max(1, f.grid.ColumnCount())
+		width := item.Width
+		if f.grid.StretchItems {
+			width = gridStretchedCellWidth(item.Width, f.grid.Size().Width, pad, cols)
+		}
+		y := pos.Y + f.currentScrollOffset()
+		if pos.X >= 0 && y >= 0 && width+pad > 0 && item.Height+pad > 0 {
+			if col := int(pos.X / (width + pad)); col < cols {
+				id = int(y/(item.Height+pad))*cols + col
+			}
+		}
+	} else {
+		id = f.listRowAt(pos)
+	}
+	if id < 0 || id >= len(f.filtered) {
+		return -1
+	}
+	at, size := f.cellRect(id)
+	if pos.X < at.X || pos.Y < at.Y || pos.X >= at.X+size.Width || pos.Y >= at.Y+size.Height {
+		return -1
+	}
+	return id
+}
+
+// wobbleClick handles a click that moved a little (enough for refyne to
+// start a drag, so no Tapped follows) and began and ended off the items:
+// it does what a still click there would.
+func (f *fileList) wobbleClick(start, end fyne.Position) {
+	if f.cellAt(start) >= 0 || f.cellAt(end) >= 0 {
+		return // the item's MouseUp has it
+	}
+	if f.view == GridView {
+		f.grid.onTapped(start)
+	} else {
+		f.list.onTapped(start)
+	}
+}
+
+// activeView is the list or the grid, whichever is showing.
+func (f *fileList) activeView() fyne.CanvasObject {
+	if f.view == GridView {
+		return f.grid
+	}
+	return f.list
 }
 
 // searchFromKeyboard forwards a printable character typed while the list/grid
@@ -341,22 +933,25 @@ func (f *fileList) searchFromKeyboard(r rune) {
 //     exactly as a single click would.
 //   - Shift+arrow: extend the selection range from the anchor to the newly
 //     focused item, enabling multi-selection.
-//   - Ctrl+arrow: move the focus cursor only, leaving the selection untouched.
+//   - Ctrl+arrow (Option on macOS): move the focus cursor only, leaving the
+//     selection untouched.
 func (f *fileList) navigateFromKeyboard(id int, modifiers fyne.KeyModifier) {
 	if id < 0 || id >= len(f.filtered) {
 		return
 	}
 
 	f.keyboardFocus = id
+	f.setFocusVisible(true)
 	switch {
 	case modifiers&fyne.KeyModifierShift != 0:
 		f.picker.ExtendSelection(id)
-	case modifiers&fyne.KeyModifierControl != 0:
-		// Focus-only move: the widget already repainted its highlight cursor, so
-		// there is nothing to do to the picker selection.
+	case modifiers&cursorModifier != 0:
+		// Focus-only move: the selection stays as it is.
 	default:
 		f.picker.Select(id)
 	}
+	// Move the focus ring (the selection repaint above may not have run).
+	f.refreshSelection()
 }
 
 func (f *fileList) pageFromKeyboard(name fyne.KeyName, modifiers fyne.KeyModifier) {
@@ -379,12 +974,13 @@ func (f *fileList) setKeyboardHighlight(id int) {
 		return
 	}
 
+	f.keyboardFocus = id
 	if f.view == GridView && f.grid != nil {
 		f.grid.SetHighlight(id)
 	} else if f.list != nil {
 		f.list.SetHighlight(id)
 	}
-	f.keyboardFocus = id
+	f.refreshSelection()
 }
 
 func (f *fileList) pageNavigationTarget(current int, name fyne.KeyName) int {
@@ -481,20 +1077,100 @@ func (f *fileList) clearWidgetSelection() {
 	}
 }
 
+// visualFor computes the selection, focus ring and badge state of item id.
+func (f *fileList) visualFor(id int, u fyne.URI) itemVisual {
+	v := itemVisual{
+		selected: f.picker.IsSelected(u),
+		focused:  (f.viewFocused && f.focusVisible || f.searchHint) && id == f.keyboardFocus,
+	}
+	if !v.selected {
+		return v
+	}
+	if f.view == GridView {
+		v.checked = f.picker.IsMultiSelect()
+	} else {
+		v.joinAbove = id > 0 && f.picker.IsSelected(f.filtered[id-1])
+		v.joinBelow = id+1 < len(f.filtered) && f.picker.IsSelected(f.filtered[id+1])
+	}
+	return v
+}
+
+// refreshSelection brings every on-screen cell's selection, focus ring and
+// badge up to date, repainting only the cells whose state changed. Selection
+// and cursor changes use it instead of refresh, which re-runs UpdateItem for
+// every visible cell; refresh remains for data, view and zoom changes.
+func (f *fileList) refreshSelection() {
+	for item := range f.live {
+		id := item.id
+		// Skip pooled cells that last showed another view or an item that has
+		// since moved; UpdateItem sets them up when they are reused.
+		if item.uri == nil || item.currentView != f.view || id < 0 || id >= len(f.filtered) ||
+			f.filtered[id].String() != item.uri.String() {
+			continue
+		}
+		item.setVisual(f.visualFor(id, item.uri))
+	}
+}
+
+// stopThumbnails abandons the thumbnails cells are still waiting for, so
+// their settle timers do not queue work for a closed dialog. Those cells
+// request them again when they are next bound.
+func (f *fileList) stopThumbnails() {
+	for item := range f.live {
+		if item.thumbTimer != nil || item.thumbCancel != nil && !item.thumbnail.Visible() {
+			item.stopThumbnail()
+			item.currentPath = "" // defeat setURI's same-item fast path
+		}
+	}
+}
+
+// setViewFocused records whether the list or grid has keyboard focus.
+func (f *fileList) setViewFocused(focused bool) {
+	f.viewFocused = focused
+	f.syncCursorHighlight()
+	f.refreshSelection()
+}
+
+// syncCursorHighlight shows the views' own cursor highlight (a hover-like
+// tint under the keyboard cursor) on the same terms as the focus ring: while
+// the view has focus and the keyboard was used last. Otherwise opening the
+// dialog, or clicking beside the items, would tint the first item as if the
+// pointer rested on it.
+func (f *fileList) syncCursorHighlight() {
+	on := f.viewFocused && f.focusVisible
+	if f.list != nil {
+		f.list.showCursor(on && f.view != GridView)
+	}
+	if f.grid != nil {
+		f.grid.showCursor(on && f.view == GridView)
+	}
+}
+
+// setSearchHint marks the cursor item as the search's pick while typing.
+func (f *fileList) setSearchHint(on bool) {
+	if f.searchHint == on {
+		return
+	}
+	f.searchHint = on
+	f.refreshSelection()
+}
+
+// setFocusVisible shows the keyboard focus ring after keyboard use and hides
+// it after pointer use, like the web's :focus-visible.
+func (f *fileList) setFocusVisible(on bool) {
+	if f.focusVisible == on {
+		return
+	}
+	f.focusVisible = on
+	f.syncCursorHighlight()
+	f.refreshSelection()
+}
+
 // confirmFromKeyboard handles Return/Enter pressed while the focused list/grid
 // holds keyboard focus, emulating the dialog's confirm (OK) button.
 func (f *fileList) confirmFromKeyboard() {
 	if fd, ok := f.picker.(*fileDialog); ok {
 		fd.confirmFromKeyboard()
-	}
-}
-
-// cancelSearchFromKeyboard handles Escape pressed while the list/grid holds
-// focus, clearing any in-progress type-ahead search the user started before
-// clicking into the file area. See fileDialog.cancelSearchOnEscape.
-func (f *fileList) cancelSearchFromKeyboard() {
-	if fd, ok := f.picker.(*fileDialog); ok {
-		fd.cancelSearchOnEscape()
 	}
 }
 
@@ -541,6 +1217,7 @@ func (f *fileList) focusForKeyboardNav(c fyne.Canvas, id int) {
 			f.keyboardFocus = id
 		}
 		c.Focus(target)
+		f.refreshSelection()
 	}
 }
 
@@ -637,142 +1314,190 @@ func (f *fileList) setZoom(zoom float32) {
 func (f *fileList) setView(view ViewLayout) {
 	f.view = view
 	f.refresh()
-
-	if f.view == GridView {
-		GetThumbnailManager().PrewarmDirectory(f.files)
-	}
+	// Each view keeps its own highlight; carry the shared cursor over so the
+	// keyboard resumes on the same item after a view toggle.
+	f.setKeyboardHighlight(f.keyboardFocus)
+	f.syncCursorHighlight()
 }
 
-func (f *fileList) setFiles(files []fyne.URI) {
+// setEntries replaces the listing with entries produced by listDirectory, so
+// sorting and rendering work from cached metadata.
+func (f *fileList) setEntries(entries []*fileEntry) {
+	f.entries = make(map[string]*fileEntry, len(entries))
+	files := make([]fyne.URI, len(entries))
+	for i, e := range entries {
+		f.entries[e.key] = e
+		files[i] = e.uri
+	}
+	f.showListing(files)
+}
+
+// showListing shows a new folder listing: the search stays applied, the
+// cursor and scroll return to the top, and stale widget state is dropped.
+func (f *fileList) showListing(files []fyne.URI) {
 	f.files = files
-	f.keyboardFocus = 0
 	// New contents: ensure no widget-owned selection highlight survives from the
-	// previous folder. The picker's selection is reset separately by refreshDir.
+	// previous folder. The picker's selection is reset separately on commit.
 	f.clearWidgetSelection()
-	f.filterAndSort()
-	f.refresh()
-
-	if f.view == GridView {
-		GetThumbnailManager().PrewarmDirectory(f.files)
+	// The active search stays applied, so reloading the folder (hidden-file
+	// toggle, New Folder, SetFilter) never shows items the search box hides.
+	f.applyFilter()
+	// The cursor starts on the first item of the new listing, in both views.
+	f.resetCursor()
+	// A click on the previous listing must not pair with one on this listing.
+	if f.clicks != nil {
+		f.clicks.reset()
 	}
+	f.refresh()
 }
 
-func (f *fileList) filterAndSort() {
-	f.filtered = make([]fyne.URI, len(f.files))
-	copy(f.filtered, f.files)
-	f.sort()
+// entry returns the cached metadata for u, building (and caching) it with
+// synchronous I/O when u did not come from a background listing.
+func (f *fileList) entry(u fyne.URI) *fileEntry {
+	key := u.String()
+	if e, ok := f.entries[key]; ok {
+		return e
+	}
+	e := entryFromURI(u)
+	if f.entries == nil {
+		f.entries = make(map[string]*fileEntry)
+	}
+	f.entries[key] = e
+	return e
 }
 
-func (f *fileList) setFilter(filter string) {
-	f.activeFilter = strings.ToLower(filter)
-	if filter == "" {
+// applyFilter rebuilds f.filtered from f.files using the active search (a
+// case-insensitive substring match on the name) and sorts it. It is the only
+// place f.filtered is derived, so every reload honours the search.
+func (f *fileList) applyFilter() {
+	if f.activeFilter == "" {
 		f.filtered = make([]fyne.URI, len(f.files))
 		copy(f.filtered, f.files)
 	} else {
 		f.filtered = nil
 		for _, file := range f.files {
-			if strings.Contains(strings.ToLower(file.Name()), f.activeFilter) {
+			if strings.Contains(f.entry(file).lower, f.activeFilter) {
 				f.filtered = append(f.filtered, file)
 			}
 		}
 	}
 	f.sort()
-	f.keyboardFocus = clampIndex(f.keyboardFocus, len(f.filtered))
+}
+
+func (f *fileList) setFilter(filter string) {
+	cursor := f.cursorKey()
+	f.activeFilter = strings.ToLower(filter)
+	f.applyFilter()
+	f.reconcileCursor(cursor)
 	f.refresh()
 }
 
-func (f *fileList) setSortOrder(order FileSortOrder) {
-	f.sortOrder = order
+// setSortOrder orders the listing by field in the given direction. The
+// keyboard cursor stays on its item (and is scrolled to) while something is
+// selected; see reconcileCursor.
+func (f *fileList) setSortOrder(field sortField, ascending bool) {
+	f.applySort(sortOrderFor(field, ascending), f.foldersFirst)
+}
+
+// setFoldersFirst groups folders before files when on; when off, folders and
+// files are ordered together.
+func (f *fileList) setFoldersFirst(on bool) {
+	f.applySort(f.sortOrder, on)
+}
+
+func (f *fileList) applySort(order FileSortOrder, foldersFirst bool) {
+	if order == f.sortOrder && foldersFirst == f.foldersFirst {
+		return
+	}
+	cursor := f.cursorKey()
+	f.sortOrder, f.foldersFirst = order, foldersFirst
 	f.sort()
+	f.reconcileCursor(cursor)
 	f.refresh()
 }
 
+// sort orders f.filtered from cached entries only, so it does no I/O.
 func (f *fileList) sort() {
-	includeModTime := f.activeFilter == "" && (f.sortOrder == SortDateAsc || f.sortOrder == SortDateDesc)
-	sortKeys := make(map[string]fileSortKey, len(f.filtered))
-	for _, file := range f.filtered {
-		sortKeys[file.String()] = buildFileSortKey(file, includeModTime)
+	entries := make([]*fileEntry, len(f.filtered))
+	for i, u := range f.filtered {
+		entries[i] = f.entry(u)
 	}
 
-	sort.Slice(f.filtered, func(i, j int) bool {
-		u1, u2 := f.filtered[i], f.filtered[j]
-		key1 := sortKeys[u1.String()]
-		key2 := sortKeys[u2.String()]
-		if key1.isDir != key2.isDir {
-			return key1.isDir
+	query := f.activeFilter
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if f.foldersFirst && a.isDir != b.isDir {
+			return a.isDir
 		}
-
-		// Smart Sort when filtering
-		if f.activeFilter != "" {
-			prefix1 := strings.HasPrefix(key1.name, f.activeFilter)
-			prefix2 := strings.HasPrefix(key2.name, f.activeFilter)
-			if prefix1 != prefix2 {
-				// True comes first (Starts with filter)
-				return prefix1
+		// While searching, names starting with the query come first; the
+		// chosen order applies within each group.
+		if query != "" {
+			pa, pb := strings.HasPrefix(a.lower, query), strings.HasPrefix(b.lower, query)
+			if pa != pb {
+				return pa
 			}
-			// Fallback to name sort
-			return key1.name < key2.name
 		}
-
-		switch f.sortOrder {
-		case SortNameDesc:
-			return key1.name > key2.name
-		case SortSizeAsc:
-			// Just fallback to name for simplicity or implement size if needed
-			// Ideally we use size from Lister if available
-			return key1.name < key2.name
-		case SortDateAsc:
-			if before, ok := compareModTime(key1, key2, false); ok {
-				return before
-			}
-			return key1.name < key2.name
-		case SortDateDesc:
-			if before, ok := compareModTime(key1, key2, true); ok {
-				return before
-			}
-			return key1.name < key2.name
-		default:
-			return key1.name < key2.name
+		if c := compareEntries(a, b, f.sortOrder); c != 0 {
+			return c < 0
 		}
+		// Stable, direction-independent tie-break: natural name, exact name,
+		// then the full URI (same names in different folders, e.g. tests).
+		if c := naturalCompare(a.name, b.name); c != 0 {
+			return c < 0
+		}
+		if a.name != b.name {
+			return a.name < b.name
+		}
+		return a.key < b.key
 	})
+
+	for i, e := range entries {
+		f.filtered[i] = e.uri
+	}
 }
 
-func buildFileSortKey(u fyne.URI, includeModTime bool) fileSortKey {
-	key := fileSortKey{name: strings.ToLower(u.Name())}
-	key.isDir, _ = storage.CanList(u)
-
-	if includeModTime {
-		key.modTime, key.hasModTime = fileModifiedTime(u)
+// compareEntries compares a and b by the order's field and direction. Ties
+// return 0 so the caller can break them by name, always ascending.
+func compareEntries(a, b *fileEntry, order FileSortOrder) int {
+	var c int
+	switch order.field() {
+	case sortBySize:
+		// Folders have no meaningful size: among themselves they tie (and
+		// fall back to name), and mixed with files they rank below any file.
+		switch {
+		case a.isDir && b.isDir:
+			c = 0
+		case a.isDir != b.isDir:
+			c = 1
+			if a.isDir {
+				c = -1
+			}
+		default:
+			c = cmp.Compare(a.size, b.size)
+		}
+	case sortByDate:
+		// Items whose date is unknown go last in either direction.
+		if a.hasInfo != b.hasInfo {
+			if a.hasInfo {
+				return -1
+			}
+			return 1
+		}
+		c = a.modTime.Compare(b.modTime)
+	case sortByKind:
+		c = strings.Compare(a.ext, b.ext)
+	default:
+		c = naturalCompare(a.name, b.name)
 	}
-
-	return key
+	if !order.ascending() {
+		c = -c
+	}
+	return c
 }
 
-func compareModTime(a, b fileSortKey, newestFirst bool) (bool, bool) {
-	if a.hasModTime != b.hasModTime {
-		return a.hasModTime, true
-	}
-	if !a.hasModTime || a.modTime.Equal(b.modTime) {
-		return false, false
-	}
-	if newestFirst {
-		return a.modTime.After(b.modTime), true
-	}
-	return a.modTime.Before(b.modTime), true
-}
-
-func fileModifiedTime(u fyne.URI) (time.Time, bool) {
-	if u == nil || u.Scheme() != "file" {
-		return time.Time{}, false
-	}
-
-	info, err := os.Stat(filepath.FromSlash(u.Path()))
-	if err != nil {
-		return time.Time{}, false
-	}
-	return info.ModTime(), true
-}
-
+// refresh rebinds every visible cell of the active view (UpdateItem). Use it
+// when the items, the view or the zoom change; selection and cursor changes
+// only need refreshSelection.
 func (f *fileList) refresh() {
 	var target fyne.CanvasObject
 	if f.view == GridView {
@@ -812,710 +1537,11 @@ func isPadded(o fyne.CanvasObject, inner fyne.CanvasObject) bool {
 	return false
 }
 
-// Item Implementation
-
-type fileItem struct {
-	widget.BaseWidget
-	picker FilePicker
-	zoom   func() float32
-	itemSz func(view ViewLayout, zoom float32) fyne.Size
-	id     int
-	uri    fyne.URI
-
-	icon       *widget.FileIcon
-	customIcon *widget.Icon
-	thumbnail  *canvas.Image
-	label      *widget.Label
-	bg         *canvas.Rectangle
-
-	rawName         string
-	gridTruncWidth  float32
-	gridTextSize    float32
-	gridLabelQueued bool
-
-	currentPath  string
-	currentView  ViewLayout
-	currentZoom  float32
-	currentIsDir bool
-	lastClick    time.Time
-	loadTimer    *time.Timer
-}
-
-func newFileItem(p FilePicker, zoom func() float32, itemSize func(view ViewLayout, zoom float32) fyne.Size) *fileItem {
-	item := &fileItem{
-		picker:     p,
-		zoom:       zoom,
-		itemSz:     itemSize,
-		icon:       widget.NewFileIcon(nil),
-		customIcon: widget.NewIcon(nil),
-		thumbnail:  canvas.NewImageFromImage(nil),
-		label:      widget.NewLabel(""),
-		bg:         canvas.NewRectangle(theme.Color(theme.ColorNameSelection)),
-	}
-	item.thumbnail.FillMode = canvas.ImageFillContain
-	item.thumbnail.Hide()
-	item.customIcon.Hide()
-	item.bg.Hide()
-	item.label.Truncation = fyne.TextTruncateEllipsis
-	item.ExtendBaseWidget(item)
-	return item
-}
-
-func (i *fileItem) CreateRenderer() fyne.WidgetRenderer {
-	return &fileItemRenderer{item: i}
-}
-
-func (i *fileItem) zoomScale() float32 {
-	if i.zoom == nil {
-		return 1.0
-	}
-	z := i.zoom()
-	if z <= 0 {
-		return 1.0
-	}
-	return z
-}
-
-func (i *fileItem) setURI(u fyne.URI, view ViewLayout) {
-	zoom := i.zoomScale()
-	path := ""
-	if u != nil {
-		path = u.Path()
-	}
-	isDir := false
-	if u != nil {
-		isDir, _ = storage.CanList(u)
-	}
-
-	// Fast path: avoid re-doing expensive work (icon/thumbnail resets, timers) during resize/layout churn.
-	// Grid/list virtualization can call UpdateItem repeatedly even when the underlying URI hasn't changed.
-	if i.currentPath == path && i.currentView == view && i.currentZoom == zoom {
-		i.uri = u
-		return
-	}
-
-	i.uri = u
-	i.icon.SetURI(u)
-	i.rawName = u.Name()
-	name := i.rawName
-
-	i.currentPath = path
-	i.currentView = view
-	i.currentZoom = zoom
-	i.currentIsDir = isDir
-
-	if view == GridView {
-		i.label.Alignment = fyne.TextAlignCenter
-		// We manually wrap with '\n' so we can keep file extensions intact.
-		i.label.Wrapping = fyne.TextWrapOff
-		i.label.Truncation = fyne.TextTruncateClip
-
-		// Keep formatting stable while GridWrap stretches cells during resize.
-		truncWidth := i.gridBaseWidthForZoom(zoom)
-		name = i.formatGridName(name, truncWidth, i.label.TextStyle)
-		i.gridTruncWidth = truncWidth
-		i.gridTextSize = theme.TextSize()
-	} else {
-		i.label.Alignment = fyne.TextAlignLeading
-		i.label.Wrapping = fyne.TextWrapOff
-		i.label.Truncation = fyne.TextTruncateEllipsis
-	}
-	i.label.SetText(name)
-
-	// Thumbnail handling
-	i.icon.Show()
-	i.customIcon.Hide()
-	i.thumbnail.Hide()
-	i.thumbnail.Image = nil
-	i.thumbnail.File = ""
-	i.thumbnail.Resource = nil
-	i.thumbnail.FillMode = canvas.ImageFillContain
-
-	// Check for fancy folder details
-	if isDir {
-		if details, err := fancyfs.DetailsForFolder(u); err == nil && details != nil {
-			if details.BackgroundResource != nil {
-				i.customIcon.SetResource(details.BackgroundResource)
-				i.icon.Hide()
-				i.customIcon.Show()
-			}
-			if details.BackgroundURI != nil {
-				// We can treat this like a pre-existing thumbnail
-				i.thumbnail.File = details.BackgroundURI.Path()
-				i.thumbnail.FillMode = details.BackgroundFill
-				i.thumbnail.Refresh()
-				i.icon.Hide()
-				i.customIcon.Hide()
-				i.thumbnail.Show()
-				return
-			}
-		}
-	}
-
-	if view == GridView {
-		if i.loadTimer != nil {
-			i.loadTimer.Stop()
-		}
-
-		// Try instant memory hit.
-		if img := GetThumbnailManager().LoadMemoryOnly(path); img != nil {
-			i.showThumbnail(img)
-			return
-		}
-
-		i.loadTimer = time.AfterFunc(200*time.Millisecond, func() {
-			GetThumbnailManager().Load(u, func(img *canvas.Image) {
-				// Ensure thread safety for UI updates using fyne.Do (available since v2.6.0)
-				fyne.Do(func() {
-					if i.currentPath != path {
-						return
-					}
-					i.showThumbnail(img)
-				})
-			})
-		})
-
-		go GetThumbnailManager().LoadCached(u, func(img *canvas.Image) {
-			fyne.Do(func() {
-				if i.currentPath != path {
-					return
-				}
-				if i.loadTimer != nil {
-					i.loadTimer.Stop()
-				}
-				i.showThumbnail(img)
-			})
-		})
-	}
-}
-
-func (i *fileItem) showThumbnail(img *canvas.Image) {
-	if img == nil {
-		return
-	}
-
-	i.thumbnail.File = ""
-	i.thumbnail.Resource = nil
-	i.thumbnail.FillMode = canvas.ImageFillContain
-	i.thumbnail.Image = img.Image
-	i.thumbnail.Refresh()
-	i.icon.Hide()
-	i.thumbnail.Show()
-}
-
-func (i *fileItem) setSelected(selected bool) {
-	if selected {
-		i.bg.Show()
-	} else {
-		i.bg.Hide()
-	}
-	i.Refresh()
-}
-
-func (i *fileItem) Tapped(e *fyne.PointEvent) {
-	if fyne.CurrentDevice().IsMobile() {
-		i.picker.Select(i.id)
-		return
-	}
-
-	// Guard against accidental clicks after drag
-	if fd, ok := i.picker.(*fileDialog); ok {
-		if fd.fileList.dragSelecting || time.Since(fd.fileList.lastDragTime) < 200*time.Millisecond {
-			return
-		}
-	}
-
-	now := time.Now()
-	// Detect double click
-	if now.Sub(i.lastClick) < fyne.CurrentApp().Driver().DoubleTapDelay() {
-		// Follow symlinks: try to see if it's listable (folder or symlink to folder)
-		if l, err := storage.ListerForURI(i.uri); err == nil {
-			i.picker.SetLocation(l)
-		} else {
-			i.picker.Select(i.id)
-			i.picker.OpenSelection()
-		}
-	}
-	i.lastClick = now
-}
-
-var _ desktop.Mouseable = (*fileItem)(nil)
-
-func (i *fileItem) MouseDown(e *desktop.MouseEvent) {
-	i.picker.DismissMenu()
-}
-
-func (i *fileItem) MouseUp(e *desktop.MouseEvent) {
-	if e.Button == desktop.MouseButtonSecondary {
-		if !i.picker.IsMultiSelect() {
-			return
-		}
-		i.showContextMenu(e.Position) // Relative position
-		return
-	}
-
-	if e.Button != desktop.MouseButtonPrimary {
-		return
-	}
-
-	// Guard against accidental clicks after drag
-	if fd, ok := i.picker.(*fileDialog); ok {
-		if fd.fileList.dragSelecting || time.Since(fd.fileList.lastDragTime) < 200*time.Millisecond {
-			return
-		}
-	}
-
-	if e.Modifier&fyne.KeyModifierControl != 0 {
-		i.picker.ToggleSelection(i.id)
-	} else if e.Modifier&fyne.KeyModifierShift != 0 {
-		i.picker.ExtendSelection(i.id)
-	} else {
-		i.picker.Select(i.id)
-	}
-
-	// Hand keyboard focus to the file list so the user can keep navigating with
-	// the arrow keys (and confirm with Return) without first pressing Tab.
-	if fd, ok := i.picker.(*fileDialog); ok {
-		fd.focusFileList(i.id)
-	}
-}
-
-func (i *fileItem) showContextMenu(pos fyne.Position) {
-	label := lang.L("Select")
-	if i.picker.IsSelected(i.uri) {
-		label = lang.L("Deselect")
-	}
-
-	toggleItem := fyne.NewMenuItem(label, func() {
-		i.picker.ToggleSelection(i.id)
-		i.picker.DismissMenu()
-	})
-
-	copyPathItem := fyne.NewMenuItem(lang.L("Copy Path"), func() {
-		i.picker.CopyPath(i.uri)
-		i.picker.DismissMenu()
-	})
-
-	menu := fyne.NewMenu("", toggleItem, copyPathItem)
-	i.picker.ShowMenu(menu, pos, i)
-}
-
-func (i *fileItem) SecondaryTapped(e *fyne.PointEvent) {
-	if !i.picker.IsMultiSelect() {
-		return
-	}
-	i.showContextMenu(e.Position)
-}
-
-func formatGridFileName(name string, width float32, style fyne.TextStyle) string {
-	if name == "" || width <= 0 {
-		return name
-	}
-
-	// Safety margin to avoid clipping due to rounding differences between
-	// RenderedTextSize measurements and actual rendering.
-	// Keep a slightly larger buffer to avoid edge clipping during gradual resize.
-	width = max32(width-theme.Padding()*5, 0)
-
-	textSize := theme.TextSize()
-	measure := func(s string) float32 {
-		size, _ := fyne.CurrentApp().Driver().RenderedTextSize(s, textSize, style, nil)
-		return size.Width
-	}
-	return formatGridFileNameWithMeasure(name, width, measure)
-}
-
-func formatGridFolderName(name string, width float32, style fyne.TextStyle) string {
-	if name == "" || width <= 0 {
-		return name
-	}
-
-	// Safety margin to avoid clipping due to rounding differences between
-	// RenderedTextSize measurements and actual rendering.
-	// Keep a slightly larger buffer to avoid edge clipping during gradual resize.
-	width = max32(width-theme.Padding()*5, 0)
-
-	textSize := theme.TextSize()
-	measure := func(s string) float32 {
-		size, _ := fyne.CurrentApp().Driver().RenderedTextSize(s, textSize, style, nil)
-		return size.Width
-	}
-	return formatGridFolderNameWithMeasure(name, width, measure)
-}
-
-func formatGridFileNameWithMeasure(name string, width float32, measure func(string) float32) string {
-	if name == "" || width <= 0 {
-		return name
-	}
-
-	const maxLines = 3
-
-	// If the full name fits on one line, keep it as-is.
-	if measure(name) <= width {
-		return name
-	}
-
-	// Only "protect" extensions when there's a base name to show.
-	ext := filepath.Ext(name)
-	extText := strings.TrimPrefix(ext, ".")
-	base := strings.TrimSuffix(name, ext)
-	if ext == "" || base == "" {
-		// No extension or just an extension (like ".bashrc") - wrap across lines if needed.
-		return wrapTextToLines(name, width, maxLines, measure)
-	}
-
-	// Let the full name flow naturally across 3 lines first. This avoids forcing
-	// the extension onto an extra line when earlier lines still have room.
-	if lines, ok := wrapTextToLinesStrict(name, width, maxLines, measure); ok {
-		return strings.Join(lines, "\n")
-	}
-
-	// If we need truncation, keep the extension visible and truncate the base
-	// from right-to-left while preserving a short basename tail:
-	// "prefix...tail.ext".
-	const dots = "..."
-	baseRunes := []rune(base)
-	const tailKeepRunes = 5
-	for tailKeep := minInt(tailKeepRunes, len(baseRunes)); tailKeep >= 0; tailKeep-- {
-		tail := string(baseRunes[len(baseRunes)-tailKeep:])
-		for prefixKeep := len(baseRunes) - tailKeep; prefixKeep >= 0; prefixKeep-- {
-			prefix := string(baseRunes[:prefixKeep])
-			candidate := prefix + dots + tail + ext
-			if lines, ok := wrapTextToLinesStrict(candidate, width, maxLines, measure); ok {
-				return strings.Join(lines, "\n")
-			}
-		}
-	}
-
-	// Extremely narrow columns: show as much of the truncation suffix as possible.
-	truncSuffix := dots + extText
-	if lines, ok := wrapTextToLinesStrict(truncSuffix, width, maxLines, measure); ok {
-		return strings.Join(lines, "\n")
-	}
-
-	return wrapTextToLines(truncSuffix, width, maxLines, measure)
-}
-
-func formatGridFolderNameWithMeasure(name string, width float32, measure func(string) float32) string {
-	if name == "" || width <= 0 {
-		return name
-	}
-
-	const maxLines = 3
-
-	if measure(name) <= width {
-		return name
-	}
-
-	// Keep full folder names when they naturally fit in 3 lines.
-	if lines, ok := wrapTextToLinesStrict(name, width, maxLines, measure); ok {
-		return strings.Join(lines, "\n")
-	}
-
-	// Folder names have no extension semantics; preserve a short tail and
-	// progressively trim the prefix from right to left.
-	const dots = "..."
-	runes := []rune(name)
-	tailKeep := minInt(5, len(runes))
-	tail := string(runes[len(runes)-tailKeep:])
-
-	for prefixKeep := len(runes) - tailKeep; prefixKeep >= 0; prefixKeep-- {
-		prefix := string(runes[:prefixKeep])
-		candidate := prefix + dots + tail
-		if lines, ok := wrapTextToLinesStrict(candidate, width, maxLines, measure); ok {
-			return strings.Join(lines, "\n")
-		}
-	}
-
-	truncSuffix := dots + tail
-	if lines, ok := wrapTextToLinesStrict(truncSuffix, width, maxLines, measure); ok {
-		return strings.Join(lines, "\n")
-	}
-
-	return wrapTextToLines(truncSuffix, width, maxLines, measure)
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 func maxInt(a, b int) int {
 	if a > b {
 		return a
 	}
 	return b
-}
-
-// wrapTextToLinesStrict wraps text across multiple lines and reports whether the
-// full text fits in at most maxLines lines (no truncation).
-func wrapTextToLinesStrict(text string, width float32, maxLines int, measure func(string) float32) ([]string, bool) {
-	if text == "" || width <= 0 || maxLines <= 0 {
-		return []string{text}, false
-	}
-
-	lines := make([]string, 0, maxLines)
-	remaining := text
-	for len(lines) < maxLines && remaining != "" {
-		head := fitPrefixByWidth(remaining, width, measure)
-		if head == "" {
-			return lines, false
-		}
-		lines = append(lines, head)
-		remaining = strings.TrimPrefix(remaining, head)
-	}
-
-	return lines, remaining == ""
-}
-
-// wrapTextToLines wraps text across multiple lines, each fitting within width.
-// The last line is truncated from the start (suffix-fit) if needed to ensure visibility.
-func wrapTextToLines(text string, width float32, maxLines int, measure func(string) float32) string {
-	if text == "" || width <= 0 || maxLines <= 0 {
-		return text
-	}
-	if measure(text) <= width {
-		return text
-	}
-
-	lines := make([]string, 0, maxLines)
-	remaining := text
-
-	for len(lines) < maxLines && remaining != "" {
-		if len(lines) == maxLines-1 {
-			// Last line: fit suffix to ensure end is visible.
-			line := fitSuffixByWidth(remaining, width, measure)
-			if line != "" {
-				lines = append(lines, line)
-			}
-			break
-		}
-		head := fitPrefixByWidth(remaining, width, measure)
-		if head == "" {
-			// Can't fit anything, just take the suffix on last line.
-			lines = append(lines, fitSuffixByWidth(remaining, width, measure))
-			break
-		}
-		lines = append(lines, head)
-		remaining = strings.TrimPrefix(remaining, head)
-	}
-
-	return strings.Join(lines, "\n")
-}
-
-func fitPrefixByWidth(s string, width float32, measure func(string) float32) string {
-	if s == "" || width <= 0 {
-		return ""
-	}
-	if measure(s) <= width {
-		return s
-	}
-
-	runes := []rune(s)
-	low, high := 0, len(runes)
-	best := 0
-	for low <= high {
-		mid := (low + high) / 2
-		if mid == 0 {
-			low = 1
-			continue
-		}
-		if measure(string(runes[:mid])) <= width {
-			best = mid
-			low = mid + 1
-		} else {
-			high = mid - 1
-		}
-	}
-	if best == 0 {
-		return ""
-	}
-	return string(runes[:best])
-}
-
-func fitSuffixByWidth(s string, width float32, measure func(string) float32) string {
-	if s == "" || width <= 0 {
-		return ""
-	}
-	if measure(s) <= width {
-		return s
-	}
-
-	runes := []rune(s)
-	low, high := 0, len(runes)
-	bestStart := len(runes)
-	for low <= high {
-		mid := (low + high) / 2
-		if mid >= len(runes) {
-			break
-		}
-		if measure(string(runes[mid:])) <= width {
-			bestStart = mid
-			high = mid - 1
-		} else {
-			low = mid + 1
-		}
-	}
-	return string(runes[bestStart:])
-}
-
-func stableGridLabelWidth(baseWidth, actualWidth float32) float32 {
-	if baseWidth <= 0 {
-		return actualWidth
-	}
-	// Keep truncation stable at the minimum stretched width. If a cell is ever
-	// narrower than base (very tight layouts), fall back to actual width.
-	if actualWidth > 0 && actualWidth < baseWidth {
-		return actualWidth
-	}
-	return baseWidth
-}
-
-type fileItemRenderer struct {
-	item *fileItem
-}
-
-func (r *fileItemRenderer) Layout(size fyne.Size) {
-	r.item.bg.Resize(size)
-
-	view := r.item.picker.GetView()
-	zoom := r.item.zoomScale()
-
-	if view == GridView {
-		iconSize := fyne.NewSquareSize(float32(fileIconSize) * zoom)
-		r.item.icon.Resize(iconSize)
-		r.item.icon.Move(fyne.NewPos((size.Width-iconSize.Width)/2, theme.Padding()))
-
-		r.item.customIcon.Resize(iconSize)
-		r.item.customIcon.Move(fyne.NewPos((size.Width-iconSize.Width)/2, theme.Padding()))
-
-		if r.item.thumbnail.Visible() {
-			r.item.thumbnail.Resize(iconSize)
-			r.item.thumbnail.Move(fyne.NewPos((size.Width-iconSize.Width)/2, theme.Padding()))
-		}
-
-		// Size the label using the available height so the last line (extension)
-		// never gets clipped due to rounding/padding differences.
-		labelY := iconSize.Height + theme.Padding()*2
-		labelH := size.Height - labelY - theme.Padding()
-		if labelH < 0 {
-			labelH = 0
-		}
-		r.item.label.Resize(fyne.NewSize(size.Width, labelH))
-		r.item.label.Move(fyne.NewPos(0, labelY))
-
-		// Recompute label text for the current width. This is important when the grid
-		// flexes item widths during resize (e.g. when a column is added/removed), so
-		// we don't end up with wrapped/clipped extensions.
-		r.item.ensureGridLabel(size.Width)
-
-	} else {
-		iconSize := fyne.NewSquareSize(float32(fileInlineIconSize) * zoom)
-		r.item.icon.Resize(iconSize)
-		r.item.icon.Move(fyne.NewPos(theme.Padding(), (size.Height-iconSize.Height)/2))
-
-		r.item.customIcon.Resize(iconSize)
-		r.item.customIcon.Move(fyne.NewPos(theme.Padding(), (size.Height-iconSize.Height)/2))
-
-		labelSize := fyne.NewSize(size.Width-iconSize.Width-theme.Padding()*3, size.Height)
-		r.item.label.Resize(labelSize)
-		r.item.label.Move(fyne.NewPos(iconSize.Width+theme.Padding()*2, 0))
-
-	}
-}
-
-func (i *fileItem) ensureGridLabel(width float32) {
-	if i == nil || i.label == nil || i.currentView != GridView || i.rawName == "" || width <= 0 {
-		return
-	}
-
-	targetWidth := i.gridTruncationWidth(width)
-
-	// Avoid churn during continuous resize.
-	if abs32(targetWidth-i.gridTruncWidth) < 1.0 && i.gridTextSize == theme.TextSize() {
-		return
-	}
-
-	// Defer updates from layout callbacks to avoid re-entrant layout panics.
-	if i.gridLabelQueued {
-		return
-	}
-	i.gridLabelQueued = true
-	fyne.Do(func() {
-		defer func() { i.gridLabelQueued = false }()
-
-		if i == nil || i.label == nil || i.currentView != GridView || i.rawName == "" {
-			return
-		}
-		curWidth := i.label.Size().Width
-		if curWidth <= 0 {
-			return
-		}
-		curTextSize := theme.TextSize()
-		targetWidth := i.gridTruncationWidth(curWidth)
-		if abs32(targetWidth-i.gridTruncWidth) < 1.0 && i.gridTextSize == curTextSize {
-			return
-		}
-
-		newText := i.formatGridName(i.rawName, targetWidth, i.label.TextStyle)
-		i.gridTruncWidth = targetWidth
-		i.gridTextSize = curTextSize
-		if i.label.Text != newText {
-			i.label.SetText(newText)
-		}
-	})
-}
-
-func (i *fileItem) formatGridName(name string, width float32, style fyne.TextStyle) string {
-	if i != nil && i.currentIsDir {
-		return formatGridFolderName(name, width, style)
-	}
-	return formatGridFileName(name, width, style)
-}
-
-func (i *fileItem) gridBaseWidthForZoom(zoom float32) float32 {
-	baseWidth := float32(fileIconCellWidth) * zoom
-	if i.itemSz != nil {
-		if s := i.itemSz(GridView, zoom); s.Width > 0 {
-			baseWidth = s.Width
-		}
-	}
-	return baseWidth
-}
-
-func (i *fileItem) gridBaseWidth() float32 {
-	return i.gridBaseWidthForZoom(i.zoomScale())
-}
-
-func (i *fileItem) gridTruncationWidth(actualWidth float32) float32 {
-	return stableGridLabelWidth(i.gridBaseWidth(), actualWidth)
-}
-
-func (r *fileItemRenderer) MinSize() fyne.Size {
-	view := r.item.picker.GetView()
-	zoom := r.item.zoomScale()
-	// Return stable base size. refyne's GridWrap.StretchItems handles stretching
-	// at layout time to avoid feedback loops.
-	return calculateItemSizeWithZoom(view, zoom)
-}
-
-func (r *fileItemRenderer) Refresh() {
-	r.item.bg.Refresh()
-	r.item.icon.Refresh()
-	r.item.customIcon.Refresh()
-	r.item.label.Refresh()
-}
-
-func (r *fileItemRenderer) Objects() []fyne.CanvasObject {
-	return []fyne.CanvasObject{r.item.bg, r.item.icon, r.item.customIcon, r.item.thumbnail, r.item.label}
-}
-
-func (r *fileItemRenderer) Destroy() {
-	if r.item.loadTimer != nil {
-		r.item.loadTimer.Stop()
-	}
 }
 
 func (f *fileList) getItemSize() fyne.Size {
@@ -1774,6 +1800,19 @@ func (f *fileList) onSelectionDrag(start, cur fyne.Position) {
 	if dragStart {
 		offset := f.currentScrollOffset()
 		f.dragStartContent = fyne.NewPos(start.X, start.Y+offset)
+		// A marquee is pointer use, like a click: hide the focus ring.
+		f.setFocusVisible(false)
+		// With Ctrl/Cmd or Shift held the marquee adds to the selection, as
+		// in file managers.
+		f.dragBase = nil
+		if mouseModifiers()&(fyne.KeyModifierControl|fyne.KeyModifierShift) != 0 {
+			f.dragBase = []int{}
+			for i, u := range f.filtered {
+				if f.picker.IsSelected(u) {
+					f.dragBase = append(f.dragBase, i)
+				}
+			}
+		}
 	}
 
 	f.updateAutoScroll()
@@ -1864,22 +1903,44 @@ func (f *fileList) updateDragSelection() {
 		}
 
 	} else {
-		// List View
+		// List view: rows span the full width, so only the rows the
+		// rectangle crosses matter. A row is hit unless the rectangle lies
+		// entirely in the gap below it.
 		pad := f.list.Theme().Size(theme.SizeNamePadding)
-
 		width := f.list.Size().Width
 		height := itemSize.Height
 		stepY := height + pad
 
-		for i := 0; i < len(f.filtered); i++ {
-			y1 := float32(i) * stepY
-			y2 := y1 + height
-
-			// In list view, width is full width
-			if 0 < br.X && width > tl.X && y1 < br.Y && y2 > tl.Y {
+		if br.X > 0 && tl.X < width {
+			startRow := int(math.Floor(float64(tl.Y / stepY)))
+			if tl.Y-float32(startRow)*stepY >= height {
+				startRow++ // starts in the gap after startRow
+			}
+			endRow := int(math.Floor(float64(br.Y / stepY)))
+			if br.Y <= float32(endRow)*stepY {
+				endRow-- // ends exactly on the top edge of endRow
+			}
+			startRow = max(startRow, 0)
+			endRow = min(endRow, len(f.filtered)-1)
+			for i := startRow; i <= endRow; i++ {
 				ids = append(ids, i)
 			}
 		}
+	}
+
+	if f.dragBase != nil {
+		// Base first, so the marquee's last item stays the anchor.
+		covered := make(map[int]bool, len(ids))
+		for _, i := range ids {
+			covered[i] = true
+		}
+		union := make([]int, 0, len(f.dragBase)+len(ids))
+		for _, i := range f.dragBase {
+			if !covered[i] {
+				union = append(union, i)
+			}
+		}
+		ids = append(union, ids...)
 	}
 
 	// Optimization: check if selection actually changed
@@ -1905,6 +1966,7 @@ func (f *fileList) onSelectionEnd() {
 	}
 
 	f.lastDragSelection = nil
+	f.dragBase = nil
 	f.dragSelecting = false
 	f.lastDragTime = time.Now()
 	f.overlay.setDebugRects(nil)

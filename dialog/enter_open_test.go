@@ -19,7 +19,7 @@ func TestEnterTriggersOpenWhenSelectionPresent(t *testing.T) {
 	fd := &fileDialog{
 		parent: w,
 		win:    widget.NewModalPopUp(container.NewVBox(), w.Canvas()),
-		open: widget.NewButton("Open", func() {
+		open: newTipButton(nil, "", "", nil, func() {
 			called++
 		}),
 		selected: map[string]fyne.URI{
@@ -51,7 +51,7 @@ func TestEnterDoesNotTriggerOpenWhenFocusIsEntry(t *testing.T) {
 		parent:      w,
 		win:         widget.NewModalPopUp(container.NewVBox(), w.Canvas()),
 		searchEntry: searchEntry,
-		open: widget.NewButton("Open", func() {
+		open: newTipButton(nil, "", "", nil, func() {
 			called++
 		}),
 		selected: map[string]fyne.URI{
@@ -78,7 +78,7 @@ func TestEnterDoesNotTriggerOpenWhenDisabledOrEmpty(t *testing.T) {
 	fdDisabled := &fileDialog{
 		parent: w,
 		win:    widget.NewModalPopUp(container.NewVBox(), w.Canvas()),
-		open: widget.NewButton("Open", func() {
+		open: newTipButton(nil, "", "", nil, func() {
 			disabledCalled++
 		}),
 		selected: map[string]fyne.URI{
@@ -97,7 +97,7 @@ func TestEnterDoesNotTriggerOpenWhenDisabledOrEmpty(t *testing.T) {
 	fdEmpty := &fileDialog{
 		parent: w,
 		win:    widget.NewModalPopUp(container.NewVBox(), w.Canvas()),
-		open: widget.NewButton("Open", func() {
+		open: newTipButton(nil, "", "", nil, func() {
 			emptyCalled++
 		}),
 		selected: make(map[string]fyne.URI),

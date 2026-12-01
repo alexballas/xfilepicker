@@ -38,14 +38,14 @@ type audioArtworkCandidate struct {
 	path      string
 	base      string
 	extension string
+	size      int64
+	mod       int64 // modification time, UnixNano
 }
 
-func loadAudioArtwork(path string) (image.Image, error) {
-	candidates, err := scanAudioArtwork(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-
+// loadAudioArtworkFrom finds the artwork for an audio file given the artwork
+// candidates of its folder (from scanAudioArtwork), so a folder of tracks is
+// not re-read for every track.
+func loadAudioArtworkFrom(path string, candidates []audioArtworkCandidate) (image.Image, error) {
 	trackStem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	if artwork := bestAudioArtworkSidecar(candidates, trackStem); artwork != nil {
 		return artwork, nil
@@ -90,11 +90,17 @@ func scanAudioArtwork(directory string) ([]audioArtworkCandidate, error) {
 		if !isAudioArtworkExtension(extension) {
 			continue
 		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
 		candidates = append(candidates, audioArtworkCandidate{
 			name:      name,
 			path:      filepath.Join(directory, name),
 			base:      strings.TrimSuffix(name, filepath.Ext(name)),
 			extension: extension,
+			size:      info.Size(),
+			mod:       info.ModTime().UnixNano(),
 		})
 	}
 

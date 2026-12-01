@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 )
 
+// externalVolumePaths lists /Volumes. The start-up disk's entry is a link to
+// "/", which the sidebar already shows as Computer, so links are skipped.
+// Nothing here touches the volumes themselves (a network volume may hang);
+// they are checked in the background.
 func externalVolumePaths() []string {
 	const volumesRoot = "/Volumes"
 	entries, err := os.ReadDir(volumesRoot)
@@ -16,12 +20,10 @@ func externalVolumePaths() []string {
 
 	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		path := filepath.Join(volumesRoot, entry.Name())
-		info, err := os.Stat(path)
-		if err != nil || !info.IsDir() {
+		if entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		paths = append(paths, path)
+		paths = append(paths, filepath.Join(volumesRoot, entry.Name()))
 	}
 	return paths
 }

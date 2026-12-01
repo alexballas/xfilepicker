@@ -51,34 +51,43 @@ func main() {
 	})
 
 	btnNewSave := widget.NewButton("NewFileSave (suggested name + cwd)", func() {
+		// The constructors return dialog.Dialog; FileDialog has the rest.
 		d := dialog.NewFileSave(func(writer fyne.URIWriteCloser, err error) {
 			saveFile("NewFileSave:", writer, err)
-		}, w)
+		}, w).(dialog.FileDialog)
 
-		if setter, ok := d.(interface{ SetFileName(string) }); ok {
-			setter.SetFileName("output.txt")
-		}
-		if loc, ok := d.(interface{ SetLocation(fyne.ListableURI) }); ok {
-			cwd, err := os.Getwd()
-			if err == nil {
-				if lister, lErr := storage.ListerForURI(storage.NewFileURI(cwd)); lErr == nil {
-					loc.SetLocation(lister)
-				}
+		// "output" is selected when the dialog opens: typing replaces the
+		// name and keeps ".txt".
+		d.SetFileName("output.txt")
+		if cwd, err := os.Getwd(); err == nil {
+			if lister, lErr := storage.ListerForURI(storage.NewFileURI(cwd)); lErr == nil {
+				d.SetLocation(lister)
 			}
 		}
+		d.Show()
+	})
 
+	btnExport := widget.NewButton("Export Markdown (filter, labels, on closed)", func() {
+		d := dialog.NewFileSave(func(writer fyne.URIWriteCloser, err error) {
+			saveFile("Export:", writer, err)
+		}, w).(dialog.FileDialog)
+
+		d.SetFileName("notes.md")
+		d.SetFilter(storage.NewExtensionFileFilter([]string{".md", ".markdown"}))
+		d.SetTitleText("Export Notes")
+		d.SetConfirmText("Export")
+		d.SetOnClosed(func() { fmt.Println("export dialog closed") })
 		d.Show()
 	})
 
 	btnSaveNested := widget.NewButton("Save In Nested Path", func() {
 		d := dialog.NewFileSave(func(writer fyne.URIWriteCloser, err error) {
 			saveFile("Nested Save:", writer, err)
-		}, w)
+		}, w).(dialog.FileDialog)
 
-		if setter, ok := d.(interface{ SetFileName(string) }); ok {
-			setter.SetFileName(filepath.Join("exports", "report.txt"))
-		}
-
+		// A folder relative to the current one; the field flags it while
+		// that folder does not exist.
+		d.SetFileName(filepath.Join("exports", "report.txt"))
 		d.Show()
 	})
 
@@ -86,6 +95,7 @@ func main() {
 		widget.NewLabel("File save dialog examples:"),
 		btnShowSave,
 		btnNewSave,
+		btnExport,
 		btnSaveNested,
 		label,
 	))

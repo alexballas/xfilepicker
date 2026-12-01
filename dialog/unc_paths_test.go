@@ -1,6 +1,10 @@
 package dialog
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/alexballas/refyne/v2/storage"
+)
 
 func TestRepairListedUNCChildPath(t *testing.T) {
 	t.Parallel()
@@ -68,5 +72,31 @@ func TestRepairListedUNCChildPath(t *testing.T) {
 				t.Fatalf("repairListedUNCChildPath() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestUNCPath_KeepsServersRefyneCannotParse(t *testing.T) {
+	// refyne makes a valid host name the authority, and leaves others
+	// (NetBIOS names with "_", WebDAV's "@SSL") in the path; both are network
+	// paths, and the parent of either stops at the share.
+	for _, tc := range []struct{ in, unc, parent string }{
+		{"//nas/share/x", "//nas/share/x", "//nas/share"},
+		{"//my_server/share/x", "//my_server/share/x", "//my_server/share"},
+		{"//tenant.sharepoint.com@SSL/DavWWWRoot/x/y", "//tenant.sharepoint.com@SSL/DavWWWRoot/x/y", "//tenant.sharepoint.com@SSL/DavWWWRoot/x"},
+		{"//my_server/share", "//my_server/share", ""},
+		{"//nas/share/", "//nas/share/", ""},
+		{"/home/u", "", ""},
+	} {
+		u := storage.NewFileURI(tc.in)
+		if got := uncPath(u); got != tc.unc {
+			t.Errorf("uncPath(%s) = %q, want %q", tc.in, got, tc.unc)
+		}
+		if tc.unc == "" {
+			continue
+		}
+		parent, ok := uncParent(tc.unc)
+		if parent != tc.parent || ok != (tc.parent != "") {
+			t.Errorf("uncParent(%s) = %q %v, want %q", tc.unc, parent, ok, tc.parent)
+		}
 	}
 }

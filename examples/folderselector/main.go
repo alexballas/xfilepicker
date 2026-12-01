@@ -42,18 +42,16 @@ func main() {
 	btnNewFolderOpen := widget.NewButton("NewFolderOpen (start at cwd)", func() {
 		d := dialog.NewFolderOpen(func(dir fyne.ListableURI, err error) {
 			updateLabel("NewFolderOpen:", dir, err)
-		}, w)
+		}, w).(dialog.FileDialog)
 
-		// Optional: set initial location for this picker.
-		if loc, ok := d.(interface{ SetLocation(fyne.ListableURI) }); ok {
-			cwd, err := os.Getwd()
-			if err == nil {
-				if lister, listerErr := storage.ListerForURI(storage.NewFileURI(cwd)); listerErr == nil {
-					loc.SetLocation(lister)
-				}
+		// Optional: set the initial location for this picker. Without it,
+		// folder dialogs open where one was last confirmed.
+		if cwd, err := os.Getwd(); err == nil {
+			if lister, listerErr := storage.ListerForURI(storage.NewFileURI(cwd)); listerErr == nil {
+				d.SetLocation(lister)
 			}
 		}
-
+		d.SetConfirmText("Use This Folder")
 		d.Show()
 	})
 

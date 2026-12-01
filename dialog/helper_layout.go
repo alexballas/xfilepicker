@@ -5,26 +5,33 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 )
 
-func calculateItemSizeWithZoom(view ViewLayout, zoom float32) fyne.Size {
-	// Standard Text Height Measurement
-	// We use "A" as a representative character for line height
-	s, _ := fyne.CurrentApp().Driver().RenderedTextSize("A", theme.TextSize(), fyne.TextStyle{}, nil)
-	lineHeight := s.Height
+// gridNameLines is how many lines a grid cell gives its name.
+const gridNameLines = 2
 
+func calculateItemSizeWithZoom(view ViewLayout, zoom float32) fyne.Size {
+	pad := theme.Padding()
 	if view == GridView {
 		iconSize := float32(fileIconSize) * zoom
 		cellWidth := float32(fileIconCellWidth) * zoom
-		// Grid View: Fixed Cell Width, Height based on Icon + 3.5 lines of text + padding
-		// Note: We use 3.0 padding to match legacy renderer logic, ensuring loose fit
-		return fyne.NewSize(cellWidth, iconSize+lineHeight*3.5+theme.Padding()*3.0)
+		// Icon, then a label tall enough for the wrapped name (its MinSize
+		// includes the label's inner padding), each with padding around it.
+		return fyne.NewSize(cellWidth, pad+iconSize+pad+gridLabelHeight()+pad)
 	}
 
-	// List View:
-	// Height: Icon or Text Height + Padding
+	// List rows fit the icon or one line of text, whichever is taller, with
+	// padding above and below so a selection never touches the text.
 	iconSize := float32(fileInlineIconSize) * zoom
-	textMinHeight := lineHeight
-	// Height is Max(icon, text) + inner padding?
-	// Renderer min sizes usually include padding.
-	// We use standard list item sizing heuristics here.
-	return fyne.NewSize(0, fyne.Max(float32(iconSize), textMinHeight+theme.Padding()))
+	return fyne.NewSize(0, fyne.Max(iconSize, textLineHeight())+pad*2)
+}
+
+// textLineHeight is the height of one line of body text.
+func textLineHeight() float32 {
+	s, _ := fyne.CurrentApp().Driver().RenderedTextSize("Ag", theme.TextSize(), fyne.TextStyle{}, nil)
+	return s.Height
+}
+
+// gridLabelHeight is the MinSize height of a label showing gridNameLines
+// lines of body text: the lines plus the label's inner padding.
+func gridLabelHeight() float32 {
+	return textLineHeight()*gridNameLines + theme.InnerPadding()*2
 }

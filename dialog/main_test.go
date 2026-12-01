@@ -1,0 +1,26 @@
+package dialog
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	// List folders and look up the sidebar's locations inline, so tests can
+	// assert on them right after a navigation or Show. Tests of the
+	// asynchronous paths switch this off themselves.
+	syncDirLoads = true
+	startSidebarProbe = func(fn func()) { fn() }
+
+	// Keep the thumbnail disk cache out of the user's real cache folder
+	// (os.UserCacheDir honours XDG_CACHE_HOME on Linux and the BSDs).
+	cache, err := os.MkdirTemp("", "xfilepicker-test-cache-")
+	if err == nil {
+		_ = os.Setenv("XDG_CACHE_HOME", cache)
+	}
+	code := m.Run()
+	if cache != "" {
+		_ = os.RemoveAll(cache)
+	}
+	os.Exit(code)
+}

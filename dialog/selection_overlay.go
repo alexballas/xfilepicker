@@ -18,10 +18,16 @@ type selectionOverlay struct {
 
 	startPos fyne.Position
 	curPos   fyne.Position
+	// pressed is set from the first drag event of a gesture; dragging once
+	// the pointer has left the dead zone and the marquee is drawn.
+	pressed  bool
 	dragging bool
 
 	onChanged func(start, cur fyne.Position)
 	onEnd     func()
+	// onClick gets a gesture that never left the dead zone, as a click at
+	// start released at end: refyne delivers no Tapped once a drag began.
+	onClick func(start, end fyne.Position)
 
 	debugRects []fyne.CanvasObject
 }
@@ -54,14 +60,27 @@ func (s *selectionOverlay) CreateRenderer() fyne.WidgetRenderer {
 	return &selectionOverlayRenderer{s: s}
 }
 
+// marqueeThreshold is how far the pointer must travel before a drag draws a
+// marquee. refyne starts a drag on the first pixel of movement, so without
+// it a slightly shaky click would select by rectangle instead of clicking
+// (the click itself still runs in the item's MouseUp, which refyne always
+// delivers, so double-clicks survive the wobble too).
+const marqueeThreshold float32 = 6
+
 func (s *selectionOverlay) Dragged(e *fyne.DragEvent) {
-	if !s.dragging {
-		s.dragging = true
+	if !s.pressed {
+		s.pressed = true
 		s.startPos = e.PointEvent.Position.Subtract(e.Dragged)
+	}
+	s.curPos = e.PointEvent.Position
+	if !s.dragging {
+		d := s.curPos.Subtract(s.startPos)
+		if abs32(d.X) < marqueeThreshold && abs32(d.Y) < marqueeThreshold {
+			return
+		}
+		s.dragging = true
 		s.rect.Show()
 	}
-
-	s.curPos = e.PointEvent.Position
 	s.refreshRect()
 
 	if s.onChanged != nil {
@@ -70,7 +89,14 @@ func (s *selectionOverlay) Dragged(e *fyne.DragEvent) {
 }
 
 func (s *selectionOverlay) DragEnd() {
+	wasPressed := s.pressed
+	s.pressed = false
 	if !s.dragging {
+		// A click with a wobble. On an item, the item's MouseUp handled it;
+		// elsewhere it is still a click.
+		if wasPressed && s.onClick != nil {
+			s.onClick(s.startPos, s.curPos)
+		}
 		return
 	}
 	s.dragging = false

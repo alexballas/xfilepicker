@@ -6,6 +6,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,18 +51,46 @@ func TestThumbnailManager_GenerateCacheKey(t *testing.T) {
 		t.Error("Key should change when modification time changes")
 	}
 
-	// Modify content (within first 32KB) -> different key
-	f, _ := os.OpenFile(filePath, os.O_WRONLY, 0o644)
-	f.Write([]byte("change"))
-	f.Close()
-	_ = os.Chtimes(filePath, now, now) // Reset time to isolate content change
-
+	// Change the size -> different key
+	if err := os.WriteFile(filePath, make([]byte, 50*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(filePath, now, now) // keep the mtime to isolate the size change
 	key4, err := tm.generateCacheKey(filePath)
 	if err != nil {
 		t.Fatalf("Failed to generate key4: %v", err)
 	}
 	if key4 == key3 {
-		t.Error("Key should change when first 32KB content changes")
+		t.Error("Key should change when the size changes")
+	}
+
+	// Rewrite content in place with the same size and mtime -> same key. The
+	// key is built from metadata only, so no file content is read to look a
+	// thumbnail up; this edge case is deliberately not detected.
+	f, _ := os.OpenFile(filePath, os.O_WRONLY, 0o644)
+	f.Write([]byte("change"))
+	f.Close()
+	_ = os.Chtimes(filePath, now, now)
+	key5, err := tm.generateCacheKey(filePath)
+	if err != nil {
+		t.Fatalf("Failed to generate key5: %v", err)
+	}
+	if key5 != key4 {
+		t.Error("Key should depend on metadata only")
+	}
+
+	// Another path with identical metadata -> different key
+	other := filepath.Join(tmpDir, "other.mp4")
+	if err := os.WriteFile(other, make([]byte, 50*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(other, now, now)
+	key6, err := tm.generateCacheKey(other)
+	if err != nil {
+		t.Fatalf("Failed to generate key6: %v", err)
+	}
+	if key6 == key4 {
+		t.Error("Key should include the path")
 	}
 }
 
@@ -213,5 +242,70 @@ func TestThumbnailManager_LoadCachedHitsDiskOnly(t *testing.T) {
 	})
 	if calledOnMiss {
 		t.Fatal("LoadCached should not call back or generate on cache miss")
+	}
+}
+
+func TestThumbnailManager_CleanupCacheHandlesPNGAndStaleTemps(t *testing.T) {
+	tmpDir := t.TempDir()
+	tm := &ThumbnailManager{cacheDir: tmpDir}
+
+	oldSize, oldFiles := MaxCacheSize, MaxCacheFiles
+	MaxCacheSize, MaxCacheFiles = 1<<20, 2
+	defer func() { MaxCacheSize, MaxCacheFiles = oldSize, oldFiles }()
+
+	base := time.Now().Add(-2 * time.Hour)
+	for i, name := range []string{"old.png", "older.jpg", "new.png", "stale.tmp", "fresh.tmp"} {
+		path := filepath.Join(tmpDir, name)
+		_ = os.WriteFile(path, []byte("data"), 0o644)
+		at := base.Add(time.Duration(i) * time.Minute)
+		if name == "new.png" || name == "fresh.tmp" {
+			at = time.Now()
+		}
+		_ = os.Chtimes(path, at, at)
+	}
+
+	tm.cleanupCache()
+
+	remaining := map[string]bool{}
+	files, _ := os.ReadDir(tmpDir)
+	for _, f := range files {
+		remaining[f.Name()] = true
+	}
+	// Three thumbnails exceed the 2-file limit: the oldest go, PNGs count.
+	if !remaining["new.png"] || remaining["old.png"] {
+		t.Fatalf("PNG thumbnails not evicted by age: %v", remaining)
+	}
+	// A crashed write's temporary file is removed once it is old; one that
+	// may still be in progress is left alone.
+	if remaining["stale.tmp"] || !remaining["fresh.tmp"] {
+		t.Fatalf("temporary files handled wrongly: %v", remaining)
+	}
+}
+
+func TestRemoveLegacyCache_OnlyRemovesOldThumbnails(t *testing.T) {
+	root := t.TempDir()
+	legacy := strings.Repeat("ab", 32) + ".jpg"
+	// The upper-case name differs from legacy by more than case, so it is a
+	// separate file on case-insensitive file systems too (macOS, Windows).
+	keep := []string{"notes.jpg", strings.Repeat("CD", 32) + ".jpg", strings.Repeat("ab", 32) + ".png"}
+	for _, name := range append([]string{legacy}, keep...) {
+		_ = os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644)
+	}
+	current := filepath.Join(root, "thumbnails-"+thumbnailCacheVersion)
+	_ = os.MkdirAll(current, 0o755)
+	_ = os.WriteFile(filepath.Join(current, legacy), []byte("x"), 0o644)
+
+	removeLegacyCache(root)
+
+	if _, err := os.Stat(filepath.Join(root, legacy)); !os.IsNotExist(err) {
+		t.Fatal("legacy thumbnail not removed")
+	}
+	for _, name := range keep {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("%s removed: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(current, legacy)); err != nil {
+		t.Fatal("current cache touched")
 	}
 }

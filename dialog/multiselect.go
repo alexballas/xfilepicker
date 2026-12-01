@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/dialog"
+	"github.com/alexballas/refyne/v2/driver/desktop"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/layout"
 	"github.com/alexballas/refyne/v2/storage"
@@ -77,12 +79,13 @@ func NewFolderOpen(callback func(dir fyne.ListableURI, err error), parent fyne.W
 
 func newDialogBase(parent fyne.Window) *fileDialog {
 	d := &fileDialog{
-		parent:    parent,
-		selected:  make(map[string]fyne.URI),
-		dir:       effectiveStartingDir(),
-		view:      defaultView, // Will be loaded from prefs
-		zoomLevel: defaultZoomLevelIndex,
-		anchor:    -1,
+		parent:       parent,
+		selected:     make(map[string]fyne.URI),
+		dir:          effectiveStartingDir(),
+		view:         defaultView, // Will be loaded from prefs
+		zoomLevel:    defaultZoomLevelIndex,
+		sortOrder:    SortNameAsc,
+		foldersFirst: true,
 	}
 	d.confirmOverwrite = d.confirmOverwriteDialog
 	return d
@@ -98,28 +101,101 @@ type fileDialog struct {
 	selected map[string]fyne.URI
 
 	// Components
-	sidebar    *sidebar
-	fileList   *fileList
-	breadcrumb *breadcrumb
+	sidebar  *sidebar
+	fileList *fileList
+	header   *header
+	split    *sidebarSplit
+	tips     *tooltips
+
+	// history is the Back/Forward list; see navigateTo.
+	history navHistory
+	// locationGen invalidates a location entry probe still running.
+	locationGen uint64
+	// shown is set while the dialog is on screen, between Show and Hide.
+	shown bool
 
 	// UI
-	win      *widget.PopUp
-	content  fyne.CanvasObject
-	fileName *widget.Label
-	saveName *widget.Entry
-	open     *widget.Button
-	dismiss  *widget.Button
+	win     *widget.PopUp
+	content fyne.CanvasObject
+	// overlay is a dialog the picker opened above itself (New Folder,
+	// Replace File?), closed along with the picker.
+	overlay interface{ Hide() }
 
-	view       ViewLayout
-	showHidden bool
-	zoomLevel  int
+	// Footer (footer.go). fileName is the status line's primary text.
+	status     *statusBar
+	fileName   *widget.Label
+	footerRow  *fyne.Container
+	filterChip *tipButton
+	open       *tipButton
+	dismiss    *tipButton
+
+	// Save mode: the name field, the note beside it and their row.
+	saveName *dialogEntry
+	saveHint *widget.Label
+	saveRow  *fyne.Container
+	// saveErr is why the last Save failed, shown until the name changes.
+	saveErr string
+	// lastSaveName is the last typed text that looked like a file name; it
+	// comes back after the name field was used to open a folder.
+	lastSaveName string
+	// nameActive is set when the name field gains the keyboard and cleared
+	// when the user selects in the listing: it decides whether the confirm
+	// button saves the name or opens a selected folder.
+	nameActive bool
+
+	// Overrides from the FileDialog setters.
+	confirmText, dismissText, titleOverride string
+	onClosed                                func()
+	// locationExplicit is set by SetLocation; the remembered folder is
+	// used only otherwise, unless forgetLocation opts out of it.
+	locationExplicit bool
+	forgetLocation   bool
+
+	// contentState shows loading, empty, no-results and error states over the
+	// listing; banner reports failed navigation above it (inside bannerBox).
+	contentState *contentState
+	banner       *errorBanner
+	bannerBox    fyne.CanvasObject
+	contentArea  *fyne.Container // path bar, banner and listing
+	// listHeader is the details view's column header, shown in list view.
+	listHeader *listHeader
+
+	view         ViewLayout
+	showHidden   bool
+	zoomLevel    int
+	sortOrder    FileSortOrder
+	foldersFirst bool
+
+	// Directory loading; see loadDir. Only the load whose generation equals
+	// loadGen may commit.
+	loadGen      uint64
+	pendingDir   fyne.URI // the folder the latest unfinished load is opening
+	pendingReq   loadRequest
+	pendingGen   uint64 // the load the loading indicator waits on, 0 if none
+	loadingTimer *time.Timer
+	loading      bool // the loading indicator is showing
+	listed       bool // a folder (or its error state) has been shown
+	// lastLoadErr is the error shown in place of the listing, and retryLoad
+	// repeats the request that failed.
+	lastLoadErr error
+	retryLoad   func()
+	// lastSnapshot describes the folder on screen (total, hidden and
+	// filtered-out counts); its entries belong to fileList.
+	lastSnapshot dirSnapshot
+	// suppressSearch stops the search box's OnChanged from re-filtering while
+	// a navigation clears it.
+	suppressSearch bool
 
 	allowMultiple bool
-	anchor        int // Selection anchor for Shift-Select
+	// anchorKey is the URI string of the Shift-select anchor ("" for none). It
+	// is stored by URI, not index, because sorting, searching and reloading
+	// reorder the visible items; see anchorIndex.
+	anchorKey string
 
 	extensionFilter storage.FileFilter
+	// filterDisabled: the user chose All Files in the footer's chip.
+	filterDisabled bool
 
-	// Search & Sort
 	searchEntry *typeSearchEntry
 
 	// searchReturnFocus remembers the widget that held keyboard focus when
@@ -127,14 +203,21 @@ type fileDialog struct {
 	// can hand focus back instead of dropping it. nil means focus came from
 	// nowhere navigable (e.g. the search box was clicked directly).
 	searchReturnFocus fyne.Focusable
+	// locationReturnFocus is the widget that had the keyboard when the
+	// location entry opened, so closing the entry hands it back.
+	locationReturnFocus fyne.Focusable
+	// overlayFocus is the control the open overlay (New Folder, Replace
+	// File?) starts on; see overlayKey.
+	overlayFocus fyne.Focusable
+	// searchBackspaced: Backspace in the listing just emptied the search.
+	// Until another key or a selection change, Backspace does nothing, so
+	// holding it (or one press too many) does not also leave the folder.
+	searchBackspaced bool
 
 	originalOnTypedRune func(rune)
 	originalOnTypedKey  func(*fyne.KeyEvent)
-	selectAllShortcut   *fyne.ShortcutSelectAll
-	activeMenu          *widget.PopUp
-
-	zoomInBtn  *widget.Button
-	zoomOutBtn *widget.Button
+	originalOnKeyDown   func(*fyne.KeyEvent)
+	activeMenu          *widget.PopUpMenu
 
 	mode openDialogMode
 
@@ -144,9 +227,14 @@ type fileDialog struct {
 }
 
 func (f *fileDialog) Show() {
+	// Showing twice would chain the canvas key hooks to themselves.
+	if f.shown {
+		return
+	}
 	if fileOpenOSOverride(f) {
 		return
 	}
+	f.shown = true
 
 	if f.content == nil {
 		f.content = f.makeUI()
@@ -169,25 +257,95 @@ func (f *fileDialog) Show() {
 	f.parent.Canvas().SetOnTypedRune(f.typedRuneHook)
 	f.originalOnTypedKey = f.parent.Canvas().OnTypedKey()
 	f.parent.Canvas().SetOnTypedKey(f.typedKeyHook)
-	f.registerShortcuts()
-	f.refreshDir(f.dir)
+	// Desktop only: keys pressed while nothing has focus are handed to the
+	// file view before refyne dispatches them; see keyDownHook.
+	if dc, ok := f.parent.Canvas().(desktop.Canvas); ok {
+		f.originalOnKeyDown = dc.OnKeyDown()
+		dc.SetOnKeyDown(f.keyDownHook)
+	}
+
+	// Resume a navigation that was still in flight (SetLocation just before
+	// Show, or Hide during a load); reloading f.dir would supersede it.
+	// Otherwise start where the last dialog of this kind was confirmed,
+	// falling back to f.dir if that folder has gone.
+	start := fyne.URI(f.dir)
+	req := loadRequest{kind: loadNavigate}
+	if f.pendingDir != nil {
+		// As it was asked for: a Back or Forward must land on its history
+		// entry rather than become a new one.
+		start, req = f.pendingDir, f.pendingReq
+		// What was to follow the listing (opening or saving a typed path)
+		// was abandoned with the dialog: it must not fire on its own now.
+		req.onCommitted = nil
+	} else if last := f.rememberedFolder(); last != nil {
+		req.fallback = start
+		start = last
+	}
+	if f.isSaveMode() {
+		req.onCommitted = f.revealSaveName
+	}
+	f.loadDir(start, req)
+	f.focusInitial()
+	// Volumes and bookmarks come and go between dialogs: look again.
+	f.sidebar.refresh()
 }
 
+// Hide closes the dialog without calling its callback. It is safe to call
+// at any time, any number of times.
 func (f *fileDialog) Hide() {
-	// Restore original handler
-	if f.parent != nil && f.parent.Canvas() != nil {
+	f.finish(nil)
+}
+
+// Dismiss closes the dialog without calling its callback.
+func (f *fileDialog) Dismiss() {
+	f.Hide()
+}
+
+// finish closes the dialog, then runs deliver (the mode's callback with the
+// choice, or with nothing on cancel), then the SetOnClosed callback, once
+// per showing.
+func (f *fileDialog) finish(deliver func()) {
+	wasShown := f.shown
+	f.hide()
+	if deliver != nil {
+		deliver()
+	}
+	if wasShown && f.onClosed != nil {
+		f.onClosed()
+	}
+}
+
+// hide takes the dialog and everything it opened off screen and stops its
+// background work.
+func (f *fileDialog) hide() {
+	wasShown := f.shown
+	// First, so what closes below does not hand focus around.
+	f.shown = false
+	f.cancelLoads()
+	if f.fileList != nil {
+		f.fileList.stopThumbnails()
+	}
+	f.DismissMenu()
+	f.hideLocationEntry()
+	if o := f.overlay; o != nil {
+		f.overlay, f.overlayFocus = nil, nil
+		o.Hide()
+	}
+	f.tips.hide()
+	f.tips.hideFlash()
+
+	// Restore the canvas hooks Show replaced, once.
+	if wasShown && f.parent != nil && f.parent.Canvas() != nil {
 		f.parent.Canvas().SetOnTypedRune(f.originalOnTypedRune)
 		f.parent.Canvas().SetOnTypedKey(f.originalOnTypedKey)
-		f.unregisterShortcuts()
+		if dc, ok := f.parent.Canvas().(desktop.Canvas); ok {
+			dc.SetOnKeyDown(f.originalOnKeyDown)
+		}
 	}
 
 	if f.win != nil {
 		f.win.Hide()
 	}
-}
-
-func (f *fileDialog) Dismiss() {
-	f.Hide()
 }
 
 func (f *fileDialog) MinSize() fyne.Size {
@@ -197,10 +355,55 @@ func (f *fileDialog) MinSize() fyne.Size {
 	return f.content.MinSize()
 }
 
+// SetOnClosed adds a callback that runs whenever the dialog closes, after
+// the result callback: on confirm, cancel, Escape, Hide or Dismiss.
 func (f *fileDialog) SetOnClosed(closed func()) {
+	prev := f.onClosed
+	f.onClosed = func() {
+		if prev != nil {
+			prev()
+		}
+		closed()
+	}
 }
 
+// SetDismissText replaces the Cancel button's label.
 func (f *fileDialog) SetDismissText(text string) {
+	f.dismissText = text
+	if f.dismiss != nil {
+		f.dismiss.SetText(f.dismissLabel())
+	}
+}
+
+func (f *fileDialog) dismissLabel() string {
+	if f.dismissText != "" {
+		return f.dismissText
+	}
+	return lang.L("Cancel")
+}
+
+// SetConfirmText replaces the confirm button's label in every state.
+func (f *fileDialog) SetConfirmText(text string) {
+	f.confirmText = text
+	if f.open != nil {
+		f.open.minWidth = f.confirmWidth()
+		f.updateFooter()
+	}
+}
+
+// SetTitleText replaces the dialog's title.
+func (f *fileDialog) SetTitleText(text string) {
+	f.titleOverride = text
+	if f.header != nil {
+		f.header.title.SetText(f.titleText())
+	}
+}
+
+// SetRememberLocation controls whether the dialog opens in the folder last
+// confirmed in a dialog of the same kind (the default) when no location was
+// set.
+func (f *fileDialog) SetRememberLocation(remember bool) {
+	f.forgetLocation = !remember
 }
 
 func (f *fileDialog) Refresh() {
@@ -228,21 +431,37 @@ func (f *fileDialog) SetLocation(dir fyne.ListableURI) {
 		}
 	}
 
-	f.DismissMenu()
-	if f.searchEntry != nil {
-		f.searchEntry.SetText("")
-	}
-	if f.sidebar != nil {
-		f.sidebar.SyncSelection(dir)
-	}
-	f.refreshDir(dir)
+	f.locationExplicit = true
+	// The search is cleared (and the sidebar synced) once the folder has
+	// been listed; a failed navigation leaves both as they are.
+	f.navigateTo(dir, loadRequest{})
 }
 
 func (f *fileDialog) SetView(view ViewLayout) {
 	f.DismissMenu()
+	// The view being hidden must not keep the keyboard (Ctrl+1/Ctrl+2).
+	var c fyne.Canvas
+	hadFocus := false
+	if f.fileList != nil {
+		if c = f.focusCanvas(); c != nil {
+			focused := c.Focused()
+			hadFocus = focused != nil && (focused == fyne.Focusable(f.fileList.list) || focused == fyne.Focusable(f.fileList.grid))
+		}
+	}
 	f.view = view
 	fyne.CurrentApp().Preferences().SetInt(viewLayoutKey, int(view))
+	if f.fileList == nil {
+		// Not built yet: makeUI starts in f.view.
+		return
+	}
 	f.fileList.setView(view)
+	if hadFocus {
+		f.fileList.focusActiveView(c)
+	}
+	f.syncListHeader()
+	if f.header != nil {
+		f.header.syncView()
+	}
 }
 
 func (f *fileDialog) GetView() ViewLayout {
@@ -273,24 +492,6 @@ func (f *fileDialog) setZoomLevel(level int) {
 	if f.fileList != nil {
 		f.fileList.setZoom(f.zoomScale())
 	}
-	f.updateZoomButtons()
-}
-
-func (f *fileDialog) updateZoomButtons() {
-	if f.zoomOutBtn != nil {
-		if f.zoomLevel <= 0 {
-			f.zoomOutBtn.Disable()
-		} else {
-			f.zoomOutBtn.Enable()
-		}
-	}
-	if f.zoomInBtn != nil {
-		if f.zoomLevel >= len(zoomLevels)-1 {
-			f.zoomInBtn.Disable()
-		} else {
-			f.zoomInBtn.Enable()
-		}
-	}
 }
 
 func (f *fileDialog) IsMultiSelect() bool {
@@ -306,41 +507,98 @@ func (f *fileDialog) isSaveMode() bool {
 }
 
 func (f *fileDialog) ShowMenu(menu *fyne.Menu, pos fyne.Position, obj fyne.CanvasObject) {
+	f.showMenu(menu, func(fyne.Size) fyne.Position {
+		return fyne.CurrentApp().Driver().AbsolutePositionForObject(obj).Add(pos)
+	})
+}
+
+// showMenuAbove opens menu just above anchor, for controls at the bottom of
+// the dialog.
+func (f *fileDialog) showMenuAbove(menu *fyne.Menu, anchor fyne.CanvasObject) {
+	f.showMenu(menu, func(size fyne.Size) fyne.Position {
+		return fyne.CurrentApp().Driver().AbsolutePositionForObject(anchor).SubtractXY(0, size.Height)
+	})
+}
+
+// showMenu opens menu at the canvas position at returns for its size.
+func (f *fileDialog) showMenu(menu *fyne.Menu, at func(fyne.Size) fyne.Position) {
 	f.DismissMenu()
+	f.tips.hide()
 
 	canvas := f.parent.Canvas()
 	if f.win != nil {
 		canvas = f.win.Canvas
 	}
 
-	m := widget.NewMenu(menu)
-	m.OnDismiss = f.DismissMenu
-
-	// Manually calculate absolute position since PopUp doesn't have ShowAtRelativePosition
-	absPos := fyne.CurrentApp().Driver().AbsolutePositionForObject(obj).Add(pos)
-
-	f.activeMenu = widget.NewPopUp(m, canvas)
-	f.activeMenu.ShowAtPosition(absPos)
+	// A PopUpMenu takes keyboard focus while open (arrows, Return, Escape) and
+	// clamps itself to the canvas. It dismisses itself before running an item.
+	m := widget.NewPopUpMenu(menu, canvas)
+	m.OnDismiss = func() {
+		m.Hide()
+		if f.activeMenu == m {
+			f.activeMenu = nil
+		}
+		// The dialog's own focus survives underneath the menu's overlay, but a
+		// menu opened from a toolbar button starts from no focus at all (the
+		// button cleared it). Land on the file view so the keyboard keeps working.
+		f.ensureFocus()
+	}
+	f.activeMenu = m
+	m.ShowAtPosition(at(m.MinSize()))
 }
 
+// DismissMenu closes the open context or options menu, if any. It is safe to
+// call repeatedly, including from the menu's own dismissal.
 func (f *fileDialog) DismissMenu() {
-	if f.activeMenu != nil {
-		f.activeMenu.Hide()
+	if m := f.activeMenu; m != nil {
 		f.activeMenu = nil
+		m.Hide()
+		// Hide skips OnDismiss: keep the keyboard alive here too.
+		f.ensureFocus()
 	}
 }
 
+// ensureFocus gives the file view keyboard focus when the dialog is showing
+// and nothing inside it is focused. It keeps the rule that focus is never
+// nil while the dialog is up: Button.Tapped and clicks on chrome that cannot
+// take focus clear it, which would leave the keyboard dead.
+func (f *fileDialog) ensureFocus() {
+	if !f.shown || f.win == nil || f.fileList == nil {
+		return
+	}
+	if c := f.focusCanvas(); c != nil && c.Focused() == nil {
+		f.fileList.focusActiveView(c)
+	}
+}
+
+// ownsKeyboard reports whether the dialog is the top-most overlay, i.e. no
+// confirm, form or menu is stacked above it. The canvas-level key and rune
+// hooks fire whenever the top overlay has nothing focused, so without this
+// check Return in the Replace confirm would re-run Save underneath it.
+func (f *fileDialog) ownsKeyboard() bool {
+	if f.win == nil {
+		return false
+	}
+	c := f.focusCanvas()
+	if c == nil {
+		return false
+	}
+	top := c.Overlays().Top()
+	return top == nil || top == fyne.CanvasObject(f.win)
+}
+
 func (f *fileDialog) Select(id int) {
+	f.searchBackspaced = false
 	if id < 0 || id >= len(f.fileList.filtered) {
 		return
 	}
 	uri := f.fileList.filtered[id]
 	f.selected = make(map[string]fyne.URI)
 	f.selected[uri.String()] = uri
-	f.anchor = id
+	f.anchorKey = uri.String()
 	f.updateSaveNameFromSelection()
 	f.updateFooter()
-	f.fileList.refresh()
+	f.fileList.refreshSelection()
 }
 
 func (f *fileDialog) SelectMultiple(ids []int) {
@@ -355,12 +613,12 @@ func (f *fileDialog) SelectMultiple(ids []int) {
 		uri := f.fileList.filtered[id]
 		f.selected[uri.String()] = uri
 	}
-	if len(ids) > 0 {
-		f.anchor = ids[len(ids)-1]
+	if n := len(ids); n > 0 && ids[n-1] >= 0 && ids[n-1] < len(f.fileList.filtered) {
+		f.anchorKey = f.fileList.filtered[ids[n-1]].String()
 	}
 	f.updateSaveNameFromSelection()
 	f.updateFooter()
-	f.fileList.refresh()
+	f.fileList.refreshSelection()
 }
 
 func (f *fileDialog) SelectAll() {
@@ -376,6 +634,7 @@ func (f *fileDialog) SelectAll() {
 }
 
 func (f *fileDialog) ToggleSelection(id int) {
+	f.searchBackspaced = false
 	if !f.allowMultiple {
 		f.Select(id)
 		return
@@ -389,13 +648,14 @@ func (f *fileDialog) ToggleSelection(id int) {
 	} else {
 		f.selected[uri.String()] = uri
 	}
-	f.anchor = id
+	f.anchorKey = uri.String()
 	f.updateSaveNameFromSelection()
 	f.updateFooter()
-	f.fileList.refresh()
+	f.fileList.refreshSelection()
 }
 
 func (f *fileDialog) ExtendSelection(id int) {
+	f.searchBackspaced = false
 	if !f.allowMultiple {
 		f.Select(id)
 		return
@@ -404,11 +664,15 @@ func (f *fileDialog) ExtendSelection(id int) {
 		return
 	}
 
-	if f.anchor == -1 {
-		f.anchor = 0
+	start := f.anchorIndex()
+	if start < 0 {
+		// No (visible) anchor: extend from the keyboard cursor, which is where
+		// the user's attention is, and make it the anchor for what follows.
+		start = clampIndex(f.fileList.keyboardFocus, len(f.fileList.filtered))
+		f.anchorKey = f.fileList.filtered[start].String()
 	}
 
-	start, end := f.anchor, id
+	end := id
 	if start > end {
 		start, end = end, start
 	}
@@ -421,12 +685,57 @@ func (f *fileDialog) ExtendSelection(id int) {
 
 	f.updateSaveNameFromSelection()
 	f.updateFooter()
-	f.fileList.refresh()
+	f.fileList.refreshSelection()
 }
 
 func (f *fileDialog) IsSelected(uri fyne.URI) bool {
 	_, ok := f.selected[uri.String()]
 	return ok
+}
+
+// hasSelection lets the file list ask whether anything is selected without
+// widening the public FilePicker interface.
+func (f *fileDialog) hasSelection() bool {
+	return len(f.selected) > 0
+}
+
+// anchorIndex returns the index of the Shift-select anchor among the visible
+// items, or -1 when there is none or it is not visible.
+func (f *fileDialog) anchorIndex() int {
+	if f.fileList == nil {
+		return -1
+	}
+	return f.fileList.indexOf(f.anchorKey)
+}
+
+// pruneSelectionToVisible drops selected items the current search hides (as
+// Nautilus does), so Open never acts on files the user cannot see. The anchor
+// is cleared when its item is hidden.
+func (f *fileDialog) pruneSelectionToVisible() {
+	if f.fileList == nil || (len(f.selected) == 0 && f.anchorKey == "") {
+		return
+	}
+
+	visible := make(map[string]struct{}, len(f.fileList.filtered))
+	for _, u := range f.fileList.filtered {
+		visible[u.String()] = struct{}{}
+	}
+
+	if _, ok := visible[f.anchorKey]; !ok {
+		f.anchorKey = ""
+	}
+
+	changed := false
+	for key := range f.selected {
+		if _, ok := visible[key]; !ok {
+			delete(f.selected, key)
+			changed = true
+		}
+	}
+	if changed {
+		f.updateFooter()
+		f.fileList.refreshSelection()
+	}
 }
 
 func (f *fileDialog) OpenSelection() {
@@ -437,52 +746,32 @@ func (f *fileDialog) CopyPath(uri fyne.URI) {
 	if uri == nil {
 		return
 	}
-
-	path := uri.Path()
-	if path == "" {
-		path = uri.String()
-	}
-	if path == "" {
-		return
-	}
-
-	if app := fyne.CurrentApp(); app != nil {
-		app.Clipboard().SetContent(path)
-	}
+	f.copyPaths([]fyne.URI{uri})
 }
 
+// SetFilter shows only the files filter matches; the footer's chip can lift
+// it (All Files). Filters run on the listing goroutine and must be safe to
+// call from there.
 func (f *fileDialog) SetFilter(filter storage.FileFilter) {
 	f.extensionFilter = filter
+	f.filterDisabled = false
+	f.syncFilterChip()
+	if f.footerRow != nil {
+		f.footerRow.Refresh()
+	}
 	if f.win != nil {
-		f.refreshDir(f.dir)
+		f.reload()
 	}
 }
 
+// SetFileName suggests the file name of a save dialog. It may include a
+// folder relative to the current one ("exports/report.txt").
 func (f *fileDialog) SetFileName(fileName string) {
 	f.defaultSaveName = fileName
+	f.lastSaveName = fileName
 	if f.saveName != nil {
 		f.saveName.SetText(fileName)
 	}
-}
-
-func (f *fileDialog) registerShortcuts() {
-	if f.parent == nil || f.parent.Canvas() == nil || f.selectAllShortcut != nil {
-		return
-	}
-
-	f.selectAllShortcut = &fyne.ShortcutSelectAll{}
-	f.parent.Canvas().AddShortcut(f.selectAllShortcut, func(fyne.Shortcut) {
-		f.SelectAll()
-	})
-}
-
-func (f *fileDialog) unregisterShortcuts() {
-	if f.parent == nil || f.parent.Canvas() == nil || f.selectAllShortcut == nil {
-		return
-	}
-
-	f.parent.Canvas().RemoveShortcut(f.selectAllShortcut)
-	f.selectAllShortcut = nil
 }
 
 func (f *fileDialog) typedRuneHook(r rune) {
@@ -491,6 +780,14 @@ func (f *fileDialog) typedRuneHook(r rune) {
 	}
 
 	if f.win == nil {
+		return
+	}
+	if !f.ownsKeyboard() {
+		// Typing goes on in the overlay's field after a click beside it.
+		if c := f.parent.Canvas(); f.overlay != nil && f.overlayFocus != nil && c.Focused() == nil {
+			c.Focus(f.overlayFocus)
+			f.overlayFocus.TypedRune(r)
+		}
 		return
 	}
 
@@ -534,6 +831,10 @@ func (f *fileDialog) appendRuneToSearch(r rune) {
 	if f.searchEntry == nil {
 		return
 	}
+	f.searchBackspaced = false
+	if f.searchEntry.Text == "" && f.typedLocationRune(r) {
+		return
+	}
 
 	c := f.parent.Canvas()
 	// Remember where focus was before type-to-search steals it so Escape can
@@ -544,10 +845,28 @@ func (f *fileDialog) appendRuneToSearch(r rune) {
 		f.searchReturnFocus = focused
 	}
 
+	if f.header != nil {
+		f.header.openSearch()
+	}
 	c.Focus(f.searchEntry)
 	f.searchEntry.SetText(f.searchEntry.Text + string(r))
 	f.searchEntry.CursorColumn = len(f.searchEntry.Text)
 	f.searchEntry.Refresh()
+}
+
+// typedLocationRune starts typing a location when r begins a path ("/" or
+// "~", and "\\" on Windows) rather than a search. It applies to type-ahead
+// from the listing only: a search box the user opened searches for what is
+// typed, "~$report.docx" included. It reports whether it did.
+func (f *fileDialog) typedLocationRune(r rune) bool {
+	if f.header == nil || f.dir == nil || f.dir.Scheme() != "file" {
+		return false
+	}
+	if r != '/' && r != '~' && (r != '\\' || runtime.GOOS != "windows") {
+		return false
+	}
+	f.showLocationEntry(string(r))
+	return true
 }
 
 func (f *fileDialog) typedKeyHook(ev *fyne.KeyEvent) {
@@ -557,20 +876,25 @@ func (f *fileDialog) typedKeyHook(ev *fyne.KeyEvent) {
 	if f.win == nil || ev == nil {
 		return
 	}
-
-	if ev.Name != fyne.KeyReturn && ev.Name != fyne.KeyEnter {
+	if !f.ownsKeyboard() {
+		f.overlayKey(ev, true)
 		return
 	}
 
-	// This canvas-level hook only fires when nothing is focused. When the file
-	// list holds focus the key is delivered to it directly and routed back via
-	// OnReturn instead. Don't interfere with focused text inputs/forms (e.g. the
-	// New Folder or rename entry).
+	// This canvas-level hook only fires when nothing is focused (on desktop
+	// keyDownHook normally prevents that). When the file list holds focus
+	// the key is delivered to it directly and routed back via OnReturn
+	// instead. Don't interfere with focused text inputs/forms (e.g. the New
+	// Folder or rename entry).
 	if f.parent.Canvas().Focused() != nil {
 		return
 	}
 
-	f.confirmFromKeyboard()
+	if ev.Name == fyne.KeyReturn || ev.Name == fyne.KeyEnter {
+		f.confirmFromKeyboard()
+		return
+	}
+	f.handleViewKey(ev)
 }
 
 // confirmFromKeyboard emulates a press of the dialog's confirm (OK) button in
@@ -587,8 +911,8 @@ func (f *fileDialog) confirmFromKeyboard() {
 			return
 		}
 		for _, u := range f.selected {
-			if l, err := storage.ListerForURI(u); err == nil {
-				f.SetLocation(l)
+			if e := f.fileList.entry(u); e.isDir {
+				f.navigateToEntry(e)
 			}
 		}
 		return
@@ -617,29 +941,17 @@ func (f *fileDialog) restoreFocusAfterSearch() {
 		return
 	}
 
-	if f.sidebar != nil && target == f.sidebar.list {
+	// Back to the sidebar, or to the save name (Ctrl+F while naming).
+	if target != nil && (f.sidebar != nil && target == fyne.Focusable(f.sidebar.list) ||
+		f.saveName != nil && target == fyne.Focusable(f.saveName)) {
 		c.Focus(target)
 		return
 	}
 
 	if f.fileList != nil {
+		f.fileList.setFocusVisible(true)
 		f.fileList.focusActiveView(c)
 	}
-}
-
-// cancelSearchOnEscape clears an in-progress type-ahead search when Escape is
-// pressed while keyboard focus sits on a navigation area (the file list/grid or
-// sidebar) rather than the search box. This happens when the user types a filter
-// and then clicks a file with the mouse, which moves focus off the search box —
-// so the search box never sees the Escape and the filter would otherwise stay
-// stuck. Clearing the text resets the filter via OnChanged while focus stays put,
-// so arrow-key navigation continues uninterrupted. When the search box is already
-// empty there is nothing to cancel and we leave the key alone.
-func (f *fileDialog) cancelSearchOnEscape() {
-	if f.searchEntry == nil || f.searchEntry.Text == "" {
-		return
-	}
-	f.searchEntry.SetText("")
 }
 
 // focusFileList gives keyboard focus to the active file list view and moves its
@@ -682,197 +994,88 @@ func (f *fileDialog) focusCanvas() fyne.Canvas {
 
 func (f *fileDialog) makeUI() fyne.CanvasObject {
 	// Init sub-components
+	f.tips = newTooltips(nil)
 	f.sidebar = newSidebar(f)
 	f.fileList = newFileList(f)
-	f.breadcrumb = newBreadcrumb(f)
 
+	f.fileList.sortOrder, f.fileList.foldersFirst = f.sortOrder, f.foldersFirst
 	f.fileList.setView(f.view)
 	f.fileList.setZoom(f.zoomScale())
 
-	// Footer
-	f.fileName = widget.NewLabel("")
-	f.fileName.Truncation = fyne.TextTruncateEllipsis
+	f.footerRow = f.makeFooter()
 
-	confirmText := lang.L("Open")
-	if f.isSaveMode() {
-		confirmText = lang.L("Save")
-	}
-	f.open = widget.NewButton(confirmText, f.handleConfirmTapped)
-	f.open.Importance = widget.HighImportance
-	f.open.Disable()
-
-	f.dismiss = widget.NewButton(lang.L("Cancel"), func() {
-		f.Hide()
-		if f.isFolderMode() {
-			if f.folderCallback != nil {
-				f.folderCallback(nil, nil)
-			}
-			return
-		}
-		if f.isSaveMode() {
-			if f.saveCallback != nil {
-				f.saveCallback(nil, nil)
-			}
-			return
-		}
-		if f.callback != nil {
-			f.callback(nil, nil)
-		}
-	})
-
-	footerContent := fyne.CanvasObject(container.NewHScroll(f.fileName))
-	if f.isSaveMode() {
-		f.saveName = widget.NewEntry()
-		f.saveName.SetPlaceHolder(lang.L("File Name"))
-		f.saveName.OnChanged = func(string) {
-			f.updateFooter()
-		}
-		if f.defaultSaveName != "" {
-			f.saveName.SetText(f.defaultSaveName)
-		}
-		footerContent = f.saveName
-	}
-	footer := container.NewBorder(nil, nil, nil, container.NewHBox(f.dismiss, f.open), footerContent)
-
-	// Header / TopBar
+	// Search
 	f.searchEntry = newTypeSearchEntry()
-	f.searchEntry.SetPlaceHolder(lang.L("Search..."))
 	f.searchEntry.OnChanged = func(s string) {
+		if f.header != nil {
+			f.fileList.setSearchHint(f.header.searchFocused && s != "")
+			f.header.syncSearch()
+		}
+		if f.suppressSearch {
+			return
+		}
 		f.DismissMenu()
 		f.fileList.setFilter(s)
+		f.pruneSelectionToVisible()
+		f.updateFooter() // "3 of 15 items"
+		f.updateContentState()
 	}
 	// Escape cancels the search: clearing the text resets the filter, then we
 	// hand focus back to the file list (or the sidebar, if search started there)
 	// so arrow-key navigation, type-to-search and Enter-to-open all keep working.
-	f.searchEntry.onEscape = f.restoreFocusAfterSearch
+	f.searchEntry.onEscape = f.escapeFromSearch
+	f.searchEntry.OnSubmitted = f.submitSearch
+	f.searchEntry.onKey = f.searchKey
+	f.searchEntry.onShortcut = f.handleShortcut
 
-	viewToggle := widget.NewButtonWithIcon("", theme.GridIcon(), nil)
-	updateViewToggleIcon := func() {
-		if f.view == GridView {
-			viewToggle.SetIcon(theme.ListIcon())
-		} else {
-			viewToggle.SetIcon(theme.GridIcon())
-		}
-	}
-	viewToggle.OnTapped = func() {
-		if f.view == GridView {
-			f.SetView(ListView)
-		} else {
-			f.SetView(GridView)
-		}
-		updateViewToggleIcon()
-	}
-	updateViewToggleIcon()
-
-	newFolderBtn := widget.NewButtonWithIcon("", theme.FolderNewIcon(), func() {
-		newFolderEntry := widget.NewEntry()
-		d := dialog.NewForm(lang.L("New Folder"), lang.L("Create Folder"), lang.L("Cancel"), []*widget.FormItem{
-			{Text: lang.X("file.name", "Name"), Widget: newFolderEntry},
-		}, func(s bool) {
-			if !s || newFolderEntry.Text == "" {
-				return
-			}
-			newFolderPath := filepath.Join(f.dir.Path(), newFolderEntry.Text)
-			if err := os.MkdirAll(newFolderPath, 0o750); err != nil {
-				dialog.ShowError(err, f.parent)
-			}
-			f.refreshDir(f.dir)
-		}, f.parent)
-		d.Show()
-		f.parent.Canvas().Focus(newFolderEntry)
-	})
-
-	optionsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), nil)
-	optionsBtn.OnTapped = func() {
-		hiddenFiles := widget.NewCheck(lang.L("Show Hidden Files"), func(changed bool) {
-			f.showHidden = changed
-			fyne.CurrentApp().Preferences().SetBool(showHiddenKey, changed)
-			f.refreshDir(f.dir)
-		})
-		hiddenFiles.Checked = f.showHidden
-
-		content := container.NewVBox(
-			hiddenFiles,
-		)
-		pop := widget.NewPopUp(content, f.win.Canvas)
-		pop.ShowAtPosition(fyne.CurrentApp().Driver().AbsolutePositionForObject(optionsBtn).Add(fyne.NewPos(0, optionsBtn.Size().Height)))
-	}
-
-	sortSelect := widget.NewSelect([]string{
-		lang.L("Name (A-Z)"),
-		lang.L("Name (Z-A)"),
-		lang.L("Size"),
-		lang.L("Last Modified"),
-		lang.L("First Modified"),
-	}, func(s string) {
-		var order FileSortOrder
-		switch s {
-		case lang.L("Name (Z-A)"):
-			order = SortNameDesc
-		case lang.L("Size"):
-			order = SortSizeAsc // TODO: Descending?
-		case lang.L("Last Modified"):
-			order = SortLastModified
-		case lang.L("First Modified"):
-			order = SortFirstModified
-		default:
-			order = SortNameAsc
-		}
-		f.fileList.setSortOrder(order)
-	})
-	sortSelect.PlaceHolder = lang.L("Sort By")
-	sortSelect.SetSelected(lang.L("Name (A-Z)"))
-
-	// Group controls into two rows.
-	searchWrapper := container.NewGridWrap(fyne.NewSize(220, 36), f.searchEntry)
-	f.zoomOutBtn = widget.NewButtonWithIcon("", theme.ZoomOutIcon(), func() {
-		f.adjustZoom(-1)
-	})
-	f.zoomInBtn = widget.NewButtonWithIcon("", theme.ZoomInIcon(), func() {
-		f.adjustZoom(1)
-	})
-	f.updateZoomButtons()
-
-	controlsRow := container.NewHBox(searchWrapper, sortSelect, newFolderBtn, f.zoomOutBtn, f.zoomInBtn, viewToggle, optionsBtn)
-
-	// Top Bar with Title and Controls
-	titleText := lang.L("Open File")
-	if f.isFolderMode() {
-		titleText = lang.L("Open Folder")
-	} else if f.isSaveMode() {
-		titleText = lang.L("Save File")
-	} else if f.allowMultiple {
-		titleText = lang.L("Open Files")
-	}
-	titleLabel := widget.NewLabelWithStyle(titleText, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-
-	topBarContent := container.NewBorder(nil, nil, titleLabel, controlsRow, nil)
-	topBarScroll := container.NewHScroll(topBarContent)
-	topBarScroll.Direction = container.ScrollHorizontalOnly
-
-	// Global Header (Top Bar + Separator)
-	// Usage of VBox ensures the separator is below the toolbar
-	globalHeader := container.NewVBox(topBarScroll, widget.NewSeparator())
-
-	// File List Header: just the breadcrumbs
-	// We keep the Padded container for consistent spacing
-	breadcrumbsArea := container.NewPadded(f.breadcrumb.scroll)
+	f.header = f.newHeader()
+	f.updateNavButtons()
 
 	zoomOverlay := newZoomScrollOverlay(func(steps int) {
 		f.adjustZoom(steps)
 	})
 
-	split := container.NewHSplit(
-		container.NewPadded(f.sidebar.list),
-		container.NewBorder(breadcrumbsArea, nil, nil, nil, container.NewStack(f.fileList.content, zoomOverlay)),
+	f.contentState = newContentState(f, f.tips)
+	f.banner = newErrorBanner(f, f.tips, f.keepingFocus(f.hideBanner))
+	f.bannerBox = container.NewPadded(f.banner)
+	f.bannerBox.Hide()
+	f.listHeader = newListHeader(func() FileSortOrder { return f.sortOrder }, f.sortFromHeader)
+	f.syncListHeader()
+	f.contentArea = container.NewBorder(
+		container.NewVBox(f.bannerBox, f.listHeader), nil, nil, nil,
+		container.NewStack(f.fileList.content, f.contentState, zoomOverlay),
 	)
-	split.SetOffset(0.25)
 
-	// Wrap in a custom layout that detects resize
-	root := container.New(&resizeLayout{
+	prefs := fyne.CurrentApp().Preferences()
+	f.split = newSidebarSplit(f.sidebar.list, f.contentArea,
+		float32(prefs.FloatWithFallback(sidebarWidthKey, defaultSidebarWidth)),
+		func(w float32) { prefs.SetFloat(sidebarWidthKey, float64(w)) })
+
+	pad := theme.Padding()
+	headerBox := container.NewVBox(
+		container.New(layout.NewCustomPaddedLayout(0, pad, 0, 0), f.header.box),
+		widget.NewSeparator(),
+	)
+	footerBox := container.NewVBox(
+		widget.NewSeparator(),
+		container.New(layout.NewCustomPaddedLayout(pad, 0, 0, 0), f.footerRow),
+	)
+	// Explicit object order keeps Tab moving as the eye does: header,
+	// sidebar, files, footer.
+	main := container.New(layout.NewBorderLayout(headerBox, footerBox, nil, nil), headerBox, f.split.box, footerBox)
+
+	// Wrap in a custom layout that detects resize; tooltips draw on top. A
+	// click on chrome that cannot take focus lands on the backstop beneath,
+	// which hands the keyboard back to the file view.
+	var root *fyne.Container
+	root = container.New(&resizeLayout{
 		internal: layout.NewStackLayout(),
 		onResize: func() {
 			f.DismissMenu()
+			f.header.setTier(layoutTierFor(root.Size().Width, f.header.tier))
+			f.header.fit()
+			f.header.updateSearchPlaceholder()
+			f.tips.reposition()
 			if f.fileList != nil {
 				f.fileList.onResize()
 			}
@@ -883,7 +1086,8 @@ func (f *fileDialog) makeUI() fyne.CanvasObject {
 			}
 			return f.parent.Canvas().Size()
 		},
-	}, container.NewBorder(globalHeader, footer, nil, nil, split))
+	}, newTapBackstop(f.ensureFocus), main, f.tips.layer)
+	f.tips.root = root
 	f.updateFooter()
 	return root
 }
@@ -966,183 +1170,173 @@ func (r *resizeLayout) scheduleResize() {
 	r.timer.Reset(delay)
 }
 
-func (f *fileDialog) refreshDir(dir fyne.ListableURI) {
-	if dir == nil {
-		return
-	}
+// setShowHidden toggles hidden files, remembers the choice and reloads the
+// current folder, keeping the selection, cursor, scroll and search.
+func (f *fileDialog) setShowHidden(show bool) {
+	f.showHidden = show
+	fyne.CurrentApp().Preferences().SetBool(showHiddenKey, show)
+	f.reload()
+}
 
-	f.dir = dir
-
-	if f.breadcrumb != nil {
-		f.breadcrumb.update(dir)
-	}
-
-	files, err := dir.List()
-	if err != nil {
-		return
-	}
-
-	for i, file := range files {
-		if repairedPath, ok := repairListedUNCChildPath(dir.Path(), file.Path(), file.Name()); ok {
-			files[i] = storage.NewFileURI(repairedPath)
-		}
-	}
-
-	// Filter hidden & extensions
-	var filteredFiles []fyne.URI
-	for _, file := range files {
-		if !f.showHidden && isHidden(file) {
-			continue
-		}
-
-		if isDir, _ := storage.CanList(file); isDir {
-			// Always show directories
-			filteredFiles = append(filteredFiles, file)
-			continue
-		}
-
-		if f.isFolderMode() {
-			continue
-		}
-
-		if f.extensionFilter == nil || f.extensionFilter.Matches(file) {
-			filteredFiles = append(filteredFiles, file)
-		}
-	}
-	files = filteredFiles
-
+// setSortOrder orders the listing by field and direction, remembers the
+// choice, and updates the toolbar. Every sort control should call this.
+func (f *fileDialog) setSortOrder(field sortField, ascending bool) {
+	f.sortOrder = sortOrderFor(field, ascending)
+	fyne.CurrentApp().Preferences().SetInt(sortOrderKey, int(f.sortOrder))
 	if f.fileList != nil {
-		f.fileList.setFiles(files)
+		f.fileList.setSortOrder(field, ascending)
 	}
-	f.selected = make(map[string]fyne.URI)
-	f.anchor = -1
-	f.updateFooter()
+	if f.header != nil {
+		f.header.syncSort()
+	}
+	if f.listHeader != nil {
+		f.listHeader.Refresh()
+	}
 }
 
-func (f *fileDialog) updateFooter() {
-	if f.open == nil {
+// sortFromHeader applies a click on a column title. The click took keyboard
+// focus away from the listing (header cells are not focusable), so it is
+// handed back to keep the arrow keys and shortcuts working.
+func (f *fileDialog) sortFromHeader(field sortField, ascending bool) {
+	f.setSortOrder(field, ascending)
+	if c := f.focusCanvas(); c != nil && f.fileList != nil {
+		f.fileList.focusActiveView(c)
+	}
+}
+
+// syncListHeader shows the column header in list view, unless an error
+// replaces the listing.
+func (f *fileDialog) syncListHeader() {
+	if f.listHeader == nil {
 		return
 	}
-
-	if f.isSaveMode() {
-		if f.saveName != nil && strings.TrimSpace(f.saveName.Text) != "" {
-			f.open.Enable()
-		} else {
-			f.open.Disable()
-		}
-		return
-	}
-
-	if f.fileName == nil {
-		return
-	}
-	var names []string
-	hasDir := false
-	for _, u := range f.selected {
-		names = append(names, u.Name())
-		if isDir, _ := storage.CanList(u); isDir {
-			hasDir = true
-		}
-	}
-	f.fileName.SetText(strings.Join(names, ", "))
-
-	if f.isFolderMode() {
-		f.open.Enable()
-		return
-	}
-
-	// Logic: Only disable when multiselecting and folders are involved
-	if len(f.selected) == 0 {
-		f.open.Disable()
-	} else if len(f.selected) > 1 && hasDir {
-		f.open.Disable()
+	if f.view != GridView && f.lastLoadErr == nil {
+		f.listHeader.Show()
 	} else {
-		f.open.Enable()
+		f.listHeader.Hide()
 	}
 }
 
+// setFoldersFirst groups folders before files (or mixes them) and remembers
+// the choice.
+func (f *fileDialog) setFoldersFirst(on bool) {
+	f.foldersFirst = on
+	fyne.CurrentApp().Preferences().SetBool(foldersFirstKey, on)
+	if f.fileList != nil {
+		f.fileList.setFoldersFirst(on)
+	}
+}
+
+// handleConfirmTapped runs the confirm button: Choose Folder, Save (see
+// handleSaveTapped) or Open. Open enters a single selected folder;
+// otherwise it opens the selected files in display order, leaving out
+// folders and packages. If a file cannot be opened the dialog stays, explains why, and
+// the callback is not called.
 func (f *fileDialog) handleConfirmTapped() {
-	if f.isFolderMode() {
-		target := f.dir
-		if len(f.selected) == 1 {
-			for _, u := range f.selected {
-				if l, err := storage.ListerForURI(u); err == nil {
-					target = l
-				}
+	switch {
+	case f.isFolderMode():
+		if sel := f.selectionInOrder(); len(sel) == 1 {
+			if e := f.fileList.entry(sel[0]); e.isDir {
+				f.chooseFolder(e.uri)
+				return
 			}
 		}
-		f.Hide()
-		if f.folderCallback != nil {
-			f.folderCallback(target, nil)
+		if dir := f.dir; dir != nil {
+			f.rememberFolder(dir)
+			f.finish(func() {
+				if f.folderCallback != nil {
+					f.folderCallback(dir, nil)
+				}
+			})
 		}
 		return
-	}
-
-	if f.isSaveMode() {
+	case f.isSaveMode():
 		f.handleSaveTapped()
 		return
 	}
 
-	if len(f.selected) == 1 {
-		var u fyne.URI
-		for _, val := range f.selected {
-			u = val
+	sel := f.selectionInOrder()
+	if len(sel) == 1 {
+		// A folder is opened, never handed to the callback as a file.
+		if e := f.fileList.entry(sel[0]); e.isDir {
+			f.navigateToEntry(e)
+			return
 		}
-		if isDir, _ := storage.CanList(u); isDir {
-			if l, err := storage.ListerForURI(u); err == nil {
-				f.SetLocation(l)
-				return
+	}
+	readers := make([]fyne.URIReadCloser, 0, len(sel))
+	var pkg *fileEntry
+	for _, u := range sel {
+		e := f.fileList.entry(u)
+		if e.isDir {
+			continue
+		}
+		if e.isPackage {
+			// A package is a folder on disk: there is no file to hand over.
+			// It is left out like a folder, and explained when nothing else
+			// was picked.
+			if pkg == nil {
+				pkg = e
 			}
+			continue
 		}
-	}
-
-	var readers []fyne.URIReadCloser
-	for _, u := range f.selected {
-		r, err := storage.Reader(u)
-		if err == nil {
-			readers = append(readers, r)
+		r, err := fsReader(u)
+		if err != nil {
+			for _, open := range readers {
+				_ = open.Close()
+			}
+			f.showBanner(fmt.Sprintf(lang.L("Can’t open “%s”: %s"), u.Name(), friendlyFileError(err)), nil)
+			return
 		}
+		readers = append(readers, r)
 	}
-	f.Hide()
-	if f.callback != nil {
-		f.callback(readers, nil)
+	if len(readers) == 0 {
+		if pkg != nil {
+			f.showBanner(fmt.Sprintf(lang.L("“%s” is a package. Use Show Package Contents to choose a file inside it."), pkg.name), nil)
+		}
+		return
 	}
+	f.rememberFolder(f.dir)
+	f.finish(func() {
+		if f.callback != nil {
+			f.callback(readers, nil)
+		}
+	})
 }
 
+// handleSaveTapped saves under the typed name, after asking before replacing
+// a file. A name that is a folder (or a folder picked in the listing) opens
+// it instead. A failure is shown beside the name and in the banner; the
+// dialog stays open and the callback is not called, so it only ever
+// receives a writer or, on cancel, nothing.
 func (f *fileDialog) handleSaveTapped() {
 	if f.saveName == nil {
 		return
 	}
-
-	name := strings.TrimSpace(f.saveName.Text)
-	if name == "" {
-		f.open.Disable()
+	if e := f.selectedFolderToOpen(); e != nil {
+		f.navigateToEntry(e)
+		return
+	}
+	if c := f.checkSaveName(f.saveName.Text); c.empty || c.err != nil {
 		return
 	}
 
-	target, err := f.saveTargetURI(name)
+	target, err := f.saveTargetURI(f.saveName.Text)
 	if err != nil {
-		if f.saveCallback != nil {
-			f.saveCallback(nil, err)
-		}
+		f.showSaveError(f.saveName.Text, err)
 		return
 	}
-
-	if canList, _ := storage.CanList(target); canList {
-		if l, lErr := storage.ListerForURI(target); lErr == nil {
-			f.SetLocation(l)
+	if canList, _ := fsCanList(target); canList {
+		if l, lErr := fsLister(target); lErr == nil {
+			f.openTypedFolder(l)
 			return
 		}
 	}
 
-	exists, err := storage.Exists(target)
+	exists, err := fsExists(target)
 	if err != nil {
-		if f.saveCallback != nil {
-			f.saveCallback(nil, err)
-		}
+		f.showSaveError(target.Name(), err)
 		return
 	}
-
 	if exists {
 		confirm := f.confirmOverwrite
 		if confirm == nil {
@@ -1150,6 +1344,7 @@ func (f *fileDialog) handleSaveTapped() {
 		}
 		confirm(target, func(ok bool) {
 			if !ok {
+				f.focusSaveName()
 				return
 			}
 			f.createSaveWriter(target)
@@ -1160,48 +1355,119 @@ func (f *fileDialog) handleSaveTapped() {
 	f.createSaveWriter(target)
 }
 
-func (f *fileDialog) createSaveWriter(target fyne.URI) {
-	writer, err := storage.Writer(target)
-	if err != nil {
-		if f.saveCallback != nil {
-			f.saveCallback(nil, err)
-		}
+// openTypedFolder enters the folder typed in the name field and puts the
+// last file name back, ready to save there.
+func (f *fileDialog) openTypedFolder(dir fyne.ListableURI) {
+	f.navigateTo(dir, loadRequest{})
+	f.saveName.SetText(f.lastSaveName)
+	f.focusSaveName()
+}
+
+// focusSaveName gives the name field the keyboard with the stem selected.
+func (f *fileDialog) focusSaveName() {
+	if !f.shown || f.saveName == nil {
 		return
 	}
-	f.Hide()
-	if f.saveCallback != nil {
-		f.saveCallback(writer, nil)
+	if c := f.focusCanvas(); c != nil {
+		c.Focus(f.saveName)
 	}
+	selectStem(&f.saveName.Entry)
 }
 
+// showSaveError reports a failed save beside the name field and in the
+// banner.
+func (f *fileDialog) showSaveError(name string, err error) {
+	f.saveErr = friendlyFileError(err)
+	f.updateFooter()
+	f.showBanner(fmt.Sprintf(lang.L("Can’t save “%s”: %s"), name, f.saveErr), nil)
+}
+
+func (f *fileDialog) createSaveWriter(target fyne.URI) {
+	writer, err := fsWriter(target)
+	if err != nil {
+		f.showSaveError(target.Name(), err)
+		return
+	}
+	f.rememberFolder(parentOf(target))
+	f.finish(func() {
+		if f.saveCallback != nil {
+			f.saveCallback(writer, nil)
+		}
+	})
+}
+
+// confirmOverwriteDialog asks before Save replaces an existing file.
 func (f *fileDialog) confirmOverwriteDialog(target fyne.URI, confirm func(bool)) {
-	msg := fmt.Sprintf(lang.L("A file named %q already exists. Replace it?"), target.Name())
-	dialog.ShowConfirm(lang.L("Replace File"), msg, confirm, f.parent)
+	where := ""
+	if parent := parentOf(target); parent != nil {
+		where = folderName(parent)
+	}
+	msg := widget.NewLabel(fmt.Sprintf(lang.L("“%s” already exists in “%s”. Replacing it will overwrite its contents."), target.Name(), where))
+	msg.Wrapping = fyne.TextWrapWord
+
+	var d *dialog.CustomDialog
+	replace := false
+	cancel := newOverlayButton(lang.L("Cancel"), widget.MediumImportance, func() { d.Hide() })
+	ok := newOverlayButton(lang.L("Replace"), widget.DangerImportance, func() {
+		replace = true
+		d.Hide()
+	})
+	// Narrower than the parent, so the message wraps rather than overflows.
+	width := min(replaceDialogWidth, f.parent.Canvas().Size().Width-4*theme.Padding())
+	// The keyboard starts on the safe choice: Return keeps the file, Tab
+	// reaches Replace, Escape cancels.
+	d = f.showOverlay(lang.L("Replace File?"), msg, width, cancel, func() { confirm(replace) }, cancel, ok)
 }
 
+// replaceDialogWidth fits the Replace File? message on two lines for most
+// names.
+const replaceDialogWidth float32 = 440
+
+// updateSaveNameFromSelection follows a selection made in a save dialog's
+// listing: a selected file lends its name. A folder does not replace the
+// typed name (the confirm button then opens it), except after a typed
+// folder prefix ("nested/" + Projects is "nested/Projects").
 func (f *fileDialog) updateSaveNameFromSelection() {
 	if !f.isSaveMode() || f.saveName == nil || len(f.selected) == 0 {
 		return
 	}
-	selectedName := f.selectedEntryName()
-	if selectedName == "" {
+	f.nameActive = false
+	sel := f.selectionInOrder()
+	if len(sel) == 0 {
 		return
 	}
-	f.saveName.SetText(mergeSaveSelectionName(f.saveName.Text, selectedName))
-}
-
-func (f *fileDialog) selectedEntryName() string {
-	if f.fileList != nil {
-		for _, u := range f.fileList.filtered {
-			if _, ok := f.selected[u.String()]; ok {
-				return u.Name()
-			}
+	e := f.fileList.entry(sel[0])
+	current := f.saveName.Text
+	if e.isDir {
+		if dir, _ := splitTypedName(current, runtime.GOOS); dir == "" || dir != current {
+			return
 		}
 	}
-	for _, u := range f.selected {
-		return u.Name()
+	f.saveName.SetText(mergeSaveSelectionName(current, e.name))
+	// SetText keeps the old selection range, which would mark an arbitrary
+	// part of the new name when Tab brings the keyboard back.
+	selectStem(&f.saveName.Entry)
+}
+
+// revealSaveName selects and scrolls to the file the save name would
+// replace, if it is in the folder, so the overwrite is visible before Save
+// (as GTK does). The name itself is left as typed.
+func (f *fileDialog) revealSaveName() {
+	if f.saveName == nil {
+		return
 	}
-	return ""
+	name := strings.TrimSpace(f.saveName.Text)
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return
+	}
+	foldCase := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	for _, u := range f.fileList.filtered {
+		if e := f.fileList.entry(u); !e.isDir && (e.name == name || foldCase && strings.EqualFold(e.name, name)) {
+			f.revealChild(e.key)
+			f.updateFooter()
+			return
+		}
+	}
 }
 
 func mergeSaveSelectionName(current, selected string) string {
@@ -1214,62 +1480,73 @@ func mergeSaveSelectionName(current, selected string) string {
 	return selected
 }
 
+// saveTargetURI resolves the typed save name against the current folder; it
+// may be a relative or absolute path, or start with "~".
 func (f *fileDialog) saveTargetURI(input string) (fyne.URI, error) {
 	if f.dir == nil {
 		return nil, errors.New("no target directory selected")
 	}
-
-	name := strings.TrimSpace(input)
-	if name == "" {
+	if strings.TrimSpace(input) == "" {
 		return nil, errors.New("file name cannot be empty")
 	}
+	return resolveTypedPath(f.dir, input)
+}
 
-	normalized := filepath.Clean(filepath.FromSlash(name))
-	if f.dir.Scheme() == "file" {
-		if filepath.IsAbs(normalized) {
-			return storage.NewFileURI(normalized), nil
-		}
-		return storage.NewFileURI(filepath.Join(f.dir.Path(), normalized)), nil
+// rememberedFolder is the folder last confirmed in a dialog of this kind,
+// for the first Show of a dialog the host gave no location. Only local
+// folders are remembered; loadRequest.fallback covers one that has gone.
+func (f *fileDialog) rememberedFolder() fyne.URI {
+	if f.forgetLocation || f.locationExplicit || f.listed {
+		return nil
 	}
-
-	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, "\\") {
-		return nil, errors.New("absolute paths are not supported for this location")
+	last := fyne.CurrentApp().Preferences().String(f.lastFolderKey())
+	if last == "" {
+		return nil
 	}
-
-	target := fyne.URI(f.dir)
-	parts := strings.Split(strings.ReplaceAll(name, "\\", "/"), "/")
-	for _, part := range parts {
-		switch part {
-		case "", ".":
-			continue
-		case "..":
-			parent, err := storage.Parent(target)
-			if err != nil {
-				return nil, err
-			}
-			target = parent
-		default:
-			child, err := storage.Child(target, part)
-			if err != nil {
-				return nil, err
-			}
-			target = child
-		}
+	u, err := storage.ParseURI(last)
+	if err != nil || u.Scheme() != "file" || f.dir != nil && storage.EqualURI(u, f.dir) {
+		return nil
 	}
+	return u
+}
 
-	return target, nil
+// rememberFolder records dir as the folder to start in next time.
+func (f *fileDialog) rememberFolder(dir fyne.URI) {
+	if f.forgetLocation || dir == nil || dir.Scheme() != "file" {
+		return
+	}
+	fyne.CurrentApp().Preferences().SetString(f.lastFolderKey(), dir.String())
+}
+
+func (f *fileDialog) lastFolderKey() string {
+	switch {
+	case f.isFolderMode():
+		return lastFolderKey + "folder"
+	case f.isSaveMode():
+		return lastFolderKey + "save"
+	}
+	return lastFolderKey + "open"
 }
 
 func (f *fileDialog) loadPrefs() {
-	f.showHidden = fyne.CurrentApp().Preferences().Bool(showHiddenKey)
+	prefs := fyne.CurrentApp().Preferences()
+	f.showHidden = prefs.Bool(showHiddenKey)
 
-	view := ViewLayout(fyne.CurrentApp().Preferences().Int(viewLayoutKey))
+	// Explicit fallbacks: Int returns 0 for a missing key, which would start a
+	// fresh install at the smallest zoom (index 0, 0.75x) instead of 1.0x.
+	view := ViewLayout(prefs.IntWithFallback(viewLayoutKey, int(GridView)))
 	if view != GridView && view != ListView {
 		view = GridView
 	}
 	f.view = view
 
-	f.zoomLevel = clampZoomLevelIndex(fyne.CurrentApp().Preferences().Int(zoomLevelKey))
+	f.zoomLevel = clampZoomLevelIndex(prefs.IntWithFallback(zoomLevelKey, defaultZoomLevelIndex))
+
+	f.sortOrder = FileSortOrder(prefs.IntWithFallback(sortOrderKey, int(SortNameAsc)))
+	if !f.sortOrder.valid() {
+		f.sortOrder = SortNameAsc
+	}
+	f.foldersFirst = prefs.BoolWithFallback(foldersFirstKey, true)
 }
 
 // Helpers

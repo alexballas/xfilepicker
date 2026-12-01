@@ -2,227 +2,224 @@ package dialog
 
 import (
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/alexballas/refyne/v2"
-	"github.com/alexballas/refyne/v2/container"
-	"github.com/alexballas/refyne/v2/fancyfs"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
-	"github.com/alexballas/refyne/v2/widget"
 )
 
-type sidebar struct {
-	picker FilePicker
-	list   *widget.List
-	items  []favoriteItem
+// sidebarRowKind is what a sidebar row is. The kinds of navigable rows are
+// also the sections, in the order they are shown.
+type sidebarRowKind int
+
+const (
+	rowHeader sidebarRowKind = iota
+	rowPlace
+	rowBookmark
+	rowDevice
+)
+
+// sidebarRow is one row of the sidebar: a section header or a location.
+type sidebarRow struct {
+	kind  sidebarRowKind
+	title string // shown as is (already translated)
+	icon  fyne.Resource
+	uri   fyne.URI // nil for headers
+	// available is false while a location does not answer (a hung network
+	// mount) or cannot be read. The row is muted but can still be tried.
+	available bool
 }
 
-func newSidebar(p FilePicker) *sidebar {
-	s := &sidebar{
-		picker: p,
-		items:  []favoriteItem{},
-	}
-	s.loadFavorites()
+func (r sidebarRow) navigable() bool { return r.kind != rowHeader && r.uri != nil }
 
-	s.list = widget.NewList(
-		func() int { return len(s.items) },
-		func() fyne.CanvasObject {
-			return container.NewHBox(
-				widget.NewIcon(theme.DocumentIcon()),
-				widget.NewLabel(lang.L("Template")),
-			)
-		},
-		func(id widget.ListItemID, o fyne.CanvasObject) {
-			if id >= len(s.items) {
-				return
+// sidebarSections are the sidebar's sections in order, with their headers.
+var sidebarSections = []struct {
+	kind  sidebarRowKind
+	title string
+}{
+	{rowPlace, "Places"},
+	{rowBookmark, "Bookmarks"},
+	{rowDevice, "Devices"},
+}
+
+// buildSidebarRows groups rows by section, keeping their order within each,
+// and puts a header before every section that has rows.
+func buildSidebarRows(rows []sidebarRow) []sidebarRow {
+	out := make([]sidebarRow, 0, len(rows)+len(sidebarSections))
+	for _, sec := range sidebarSections {
+		started := false
+		for _, r := range rows {
+			if r.kind != sec.kind {
+				continue
 			}
-			item := s.items[id]
-			box := o.(*fyne.Container)
-			box.Objects[0].(*widget.Icon).SetResource(item.locIcon)
-			box.Objects[1].(*widget.Label).SetText(lang.L(item.locName))
-		},
-	)
-	// Escape while the sidebar holds focus cancels an in-progress type-ahead
-	// search, matching the file list. Without this a filter typed before clicking
-	// a sidebar entry would stay stuck, since the search box never sees the key.
-	s.list.OnEscape = func() {
-		if fd, ok := s.picker.(*fileDialog); ok {
-			fd.cancelSearchOnEscape()
+			if !started {
+				out = append(out, sidebarRow{kind: rowHeader, title: lang.L(sec.title)})
+				started = true
+			}
+			out = append(out, r)
 		}
 	}
-	s.list.OnSelected = func(id widget.ListItemID) {
-		if id < len(s.items) {
-			s.picker.SetLocation(s.items[id].loc)
+	return out
+}
 
-			// Unfocus to allow Type-to-Search to capture keys immediately
-			// (Sidebar list might capture keys if focused, preventing global hook fallback)
-			if fd, ok := s.picker.(*fileDialog); ok {
-				var c fyne.Canvas
-				if fd.win != nil {
-					c = fd.win.Canvas
-				} else if fd.parent != nil {
-					c = fd.parent.Canvas()
-				}
-				if c != nil {
-					c.Unfocus()
-				}
-			}
+// activeRowFor is the row that contains u: the location itself, or else its
+// deepest ancestor among the rows (Pictures inside Pictures/2024, Home
+// elsewhere under home, Computer anywhere else). It is -1 when no row
+// contains u. Paths compare case-insensitively on Windows.
+func activeRowFor(rows []sidebarRow, u fyne.URI, goos string) int {
+	if u == nil {
+		return -1
+	}
+	fold := func(s string) string {
+		if goos == "windows" {
+			return strings.ToLower(s)
+		}
+		return s
+	}
+	p := fold(u.Path())
+	best, bestLen := -1, -1
+	for i, r := range rows {
+		if !r.navigable() || r.uri.Scheme() != u.Scheme() || r.uri.Authority() != u.Authority() {
+			continue
+		}
+		root := fold(r.uri.Path())
+		if n := len(strings.TrimSuffix(root, "/")); n > bestLen && pathWithin(p, root) {
+			best, bestLen = i, n
 		}
 	}
+	return best
+}
 
+// pathWithin reports whether the slash-separated path p is root or inside
+// it. Trailing slashes are ignored, so "/" and "C:/" contain their volumes.
+func pathWithin(p, root string) bool {
+	root = strings.TrimSuffix(root, "/")
+	p = strings.TrimSuffix(p, "/")
+	return p == root || strings.HasPrefix(p, root+"/")
+}
+
+// sidebar is the navigation pane: Places, Bookmarks and Devices. It is built
+// from paths alone, so it shows at once; the locations that need the disk
+// are probed in the background (see refresh) and appear moments later.
+type sidebar struct {
+	dialog *fileDialog
+	list   *sidebarList
+
+	current  fyne.URI // folder shown by the dialog, for the active row
+	probeGen int      // only the latest refresh may apply its rows
+}
+
+// sidebarMemo is the last complete set of rows, keyed by home folder. A
+// dialog opened again starts from it, so the sidebar does not grow row by
+// row on every open; the background refresh then brings it up to date.
+var sidebarMemo struct {
+	home string
+	rows []sidebarRow
+}
+
+func newSidebar(f *fileDialog) *sidebar {
+	s := &sidebar{dialog: f}
+	s.list = newSidebarList(f, f.tips, s.activate, f.ensureFocus)
+
+	home, _ := os.UserHomeDir()
+	rows := sidebarMemo.rows
+	if sidebarMemo.home != home || rows == nil {
+		rows = buildSidebarRows(baseSidebarRows(home))
+	}
+	s.setRows(rows)
 	return s
 }
 
-func (s *sidebar) getFavoritesOrder() []string {
-	order := []string{
-		"Desktop",
-		"Documents",
-		"Downloads",
-		"Music",
-		"Pictures",
-		"Videos",
+// baseSidebarRows are the rows known without touching the disk.
+func baseSidebarRows(home string) []sidebarRow {
+	var rows []sidebarRow
+	if home != "" {
+		rows = append(rows, homeRow(home))
 	}
-
-	if runtime.GOOS == "darwin" {
-		order[5] = "Movies"
-	}
-
-	return order
+	return append(rows, computerRows()...)
 }
 
-func (s *sidebar) getFavoritesIcon(location string) fyne.Resource {
-	switch location {
-	case "Documents":
-		return theme.DocumentIcon()
-	case "Desktop":
-		return theme.DesktopIcon()
-	case "Downloads":
-		return theme.DownloadIcon()
-	case "Music":
-		return theme.MediaMusicIcon()
-	case "Pictures":
-		return theme.MediaPhotoIcon()
-	case "Videos", "Movies":
-		return theme.MediaVideoIcon()
-	}
-
-	return nil
+func homeRow(home string) sidebarRow {
+	return sidebarRow{kind: rowPlace, title: lang.L("Home"), icon: theme.HomeIcon(), uri: storage.NewFileURI(home), available: true}
 }
 
-func (s *sidebar) hasAppFiles(a fyne.App) bool {
-	if a.UniqueID() == "testApp" || a.Storage() == nil {
-		return false
-	}
-
-	return len(a.Storage().List()) > 0
+// setRows replaces the rows, keeping the active row on the current folder.
+func (s *sidebar) setRows(rows []sidebarRow) {
+	s.list.setRows(rows)
+	s.list.setActive(activeRowFor(rows, s.current, runtime.GOOS))
 }
 
-func (s *sidebar) storageURI(a fyne.App) fyne.URI {
-	dir, _ := storage.Child(a.Storage().RootURI(), "Documents")
-	return dir
-}
-
-func (s *sidebar) SyncSelection(uri fyne.URI) {
-	if s.list == nil {
-		return
-	}
-
-	for i, item := range s.items {
-		if storage.EqualURI(item.loc, uri) {
-			s.list.Select(i)
+// refresh looks up the locations that need the disk (standard folders,
+// bookmarks, volumes, drives) off the UI thread and shows them when ready.
+// A location that does not answer in time is shown muted rather than
+// holding the rest back.
+func (s *sidebar) refresh() {
+	s.probeGen++
+	gen := s.probeGen
+	home, _ := os.UserHomeDir()
+	apply := func(rows []sidebarRow, final bool) {
+		if gen != s.probeGen {
 			return
 		}
+		s.setRows(rows)
+		if final {
+			sidebarMemo.home, sidebarMemo.rows = home, rows
+		}
 	}
-	s.list.UnselectAll()
-}
-
-func (s *sidebar) loadFavorites() {
-	s.items = []favoriteItem{}
-
-	// Home
-	homeDir, _ := os.UserHomeDir()
-	homeURI := storage.NewFileURI(homeDir)
-	if l, err := storage.ListerForURI(homeURI); err == nil {
-		s.items = append(s.items, favoriteItem{
-			locName: "Home",
-			locIcon: theme.HomeIcon(),
-			loc:     l,
+	startSidebarProbe(func() {
+		resolveSidebarRows(sidebarCandidates(home), func(rows []sidebarRow, final bool) {
+			fyne.Do(func() { apply(rows, final) })
 		})
+	})
+}
+
+// SyncSelection marks the row that contains uri, the folder now shown.
+func (s *sidebar) SyncSelection(uri fyne.URI) {
+	s.current = uri
+	s.list.setActive(activeRowFor(s.list.rows, uri, runtime.GOOS))
+}
+
+// activate opens row id, picked with the pointer or (keyboard) with Return
+// or Space. The row is marked at once, so the pick shows before the folder
+// has been read, and it is taken as the current folder so rows arriving
+// meanwhile keep the mark on it; if it cannot be opened, the dialog puts the
+// mark back (see failLoad). Activating the row already marked opens it
+// again, which is a quick way back to Home with the search cleared.
+func (s *sidebar) activate(id int, keyboard bool) {
+	if !s.list.isNavigable(id) {
+		return
 	}
-
-	// App Files
-	app := fyne.CurrentApp()
-	if s.hasAppFiles(app) {
-		uri := s.storageURI(app)
-		if l, err := storage.ListerForURI(uri); err == nil {
-			s.items = append(s.items, favoriteItem{
-				locName: "App Files",
-				locIcon: theme.FileIcon(),
-				loc:     l,
-			})
-		}
-	}
-
-	// Places (Platform specific)
-	s.items = append(s.items, s.getPlaces()...)
-
-	// XDG / Standard Folders
-	for _, name := range s.getFavoritesOrder() {
-		uri, err := getFavoriteLocation(homeURI, name)
-		if err == nil {
-			if l, err := storage.ListerForURI(uri); err == nil {
-				icon := s.getFavoritesIcon(name)
-				// Override with fancyfs if possible (matches refyne's theme support but better)
-				if details, err := fancyfs.DetailsForFolder(uri); err == nil && details != nil && details.BackgroundResource != nil {
-					icon = details.BackgroundResource
-				}
-
-				s.items = append(s.items, favoriteItem{
-					locName: name,
-					locIcon: icon,
-					loc:     l,
-				})
-			}
-		}
+	u := s.list.rows[id].uri
+	s.current = u
+	s.list.setActive(id)
+	f := s.dialog
+	f.navigateTo(u, loadRequest{})
+	// Hand the keyboard to the folder just opened, so arrows, Return and
+	// type-to-search act on its contents straight away. Its focus ring shows
+	// only if the keyboard made the pick.
+	if f.fileList != nil {
+		f.fileList.focusActiveView(f.focusCanvas())
+		f.fileList.setFocusVisible(keyboard)
 	}
 }
 
-func getFavoriteLocation(homeURI fyne.URI, name string) (fyne.URI, error) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "openbsd" && runtime.GOOS != "freebsd" && runtime.GOOS != "netbsd" {
-		return storage.Child(homeURI, name)
-	}
-
-	// Linux XDG check
-	const cmdName = "xdg-user-dir"
-	if _, err := exec.LookPath(cmdName); err != nil {
-		return storage.Child(homeURI, name)
-	}
-
-	lookupName := strings.ToUpper(name)
-	cmd := exec.Command(cmdName, lookupName)
-	loc, err := cmd.Output()
-	if err != nil {
-		return storage.Child(homeURI, name)
-	}
-
-	// Remove whitespace/newlines
-	cleanPath := filepath.Clean(strings.TrimSpace(string(loc)))
-	locURI := storage.NewFileURI(cleanPath)
-
-	// Check if it points to home (after cleaning)
-	if locURI.String() == homeURI.String() {
-		// Fallback: try to construct path manually and resolve symlinks
-		childPath := filepath.Join(homeURI.Path(), name)
-		if resolved, err := filepath.EvalSymlinks(childPath); err == nil {
-			return storage.NewFileURI(resolved), nil
+// placesMenu lists the sidebar as a menu, for when it is hidden.
+func (s *sidebar) placesMenu() *fyne.Menu {
+	var items []*fyne.MenuItem
+	for _, r := range s.list.rows {
+		if r.kind == rowHeader {
+			if len(items) > 0 {
+				items = append(items, fyne.NewMenuItemSeparator())
+			}
+			continue
 		}
-		return storage.NewFileURI(childPath), nil
+		u := r.uri
+		item := fyne.NewMenuItem(r.title, func() { s.dialog.navigateTo(u, loadRequest{}) })
+		item.Icon = r.icon
+		items = append(items, item)
 	}
-
-	return locURI, nil
+	return fyne.NewMenu("", items...)
 }

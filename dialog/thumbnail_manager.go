@@ -1,39 +1,79 @@
 package dialog
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"image"
-	"image/jpeg"
-	_ "image/png"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
-	"golang.org/x/image/draw"
 )
 
-type thumbnailRequest struct {
-	uri      fyne.URI
-	callback func(*canvas.Image)
+const (
+	// thumbnailCacheVersion is part of every disk cache key and names the
+	// cache folder; bump it whenever the thumbnail format changes.
+	thumbnailCacheVersion = "v2"
+
+	// thumbnailFailureTTL is how long a file whose thumbnail could not be
+	// made is left alone before trying again (unless it changes).
+	thumbnailFailureTTL = 10 * time.Minute
+
+	// maxQueuedThumbnails caps the queue for callers that never cancel
+	// (Load). The dialog cancels requests for cells that scroll away, so its
+	// queue stays at about the number of visible cells.
+	maxQueuedThumbnails = 256
+)
+
+// thumbCallback receives a finished thumbnail. fromMemory is true when it
+// came synchronously from the memory cache, inside Request.
+type thumbCallback func(img image.Image, fromMemory bool)
+
+// thumbJob is one queued or running thumbnail, shared by every request for
+// the same path so the file is only decoded once.
+type thumbJob struct {
+	path   string
+	subs   map[uint64]thumbCallback
+	queued bool // on the stack, not yet picked up by a worker
 }
 
+// ThumbnailManager generates thumbnails for images, videos and audio files
+// on a pool of background workers, with an in-memory LRU in front of a disk
+// cache. Requests are deduplicated per file, served newest first and dropped
+// when every requester has cancelled.
 type ThumbnailManager struct {
-	cache      sync.Map // map[string]*canvas.Image
-	requests   []thumbnailRequest
-	reqLock    sync.Mutex
-	reqCond    *sync.Cond
-	ffmpegPath string
-	cacheDir   string
+	memory thumbLRU
+
+	reqLock sync.Mutex
+	reqCond *sync.Cond
+	pending map[string]*thumbJob // queued and running jobs by path
+	stack   []*thumbJob          // queued jobs, newest last
+	nextSub uint64
+	failed  map[string]time.Time // disk key → when making its thumbnail failed
+
+	startOnce   sync.Once
+	workerCount int              // 0: min(4, GOMAXPROCS)
+	now         func() time.Time // nil: time.Now
+	// decode, when set, replaces reading the source file (tests).
+	decode func(path string) (image.Image, error)
+
+	ffmpegPath    atomic.Pointer[string] // configured path; "" or nil: look up "ffmpeg"
+	ffmpegTimeout time.Duration          // 0: defaultFFmpegTimeout
+	lookOnce      sync.Once
+	lookPath      string
+
+	sidecarLock sync.Mutex
+	sidecars    map[string]sidecarState // audio artwork per folder
+
+	cacheDir string
 }
 
 var (
@@ -46,319 +86,336 @@ var (
 	once     sync.Once
 )
 
+// SetFFmpegPath sets the ffmpeg executable used for video thumbnails and
+// remembers it in the app preferences. An empty path means "ffmpeg" on PATH.
 func SetFFmpegPath(path string) {
 	fyne.CurrentApp().Preferences().SetString(ffmpegPathKey, path)
-	if instance != nil {
-		instance.ffmpegPath = path
-	}
+	m := GetThumbnailManager()
+	m.ffmpegPath.Store(&path)
+	// Videos that failed without ffmpeg deserve another try right away.
+	m.reqLock.Lock()
+	m.failed = nil
+	m.reqLock.Unlock()
 }
 
 func GetThumbnailManager() *ThumbnailManager {
 	once.Do(func() {
+		m := &ThumbnailManager{}
 		ffmpeg := fyne.CurrentApp().Preferences().String(ffmpegPathKey)
-		instance = &ThumbnailManager{
-			requests:   make([]thumbnailRequest, 0, 100),
-			ffmpegPath: ffmpeg,
-		}
-		instance.reqCond = sync.NewCond(&instance.reqLock)
+		m.ffmpegPath.Store(&ffmpeg)
 
-		// Setup persistent cache
 		if userCache, err := os.UserCacheDir(); err == nil {
-			instance.cacheDir = filepath.Join(userCache, "xfilepicker")
-			_ = os.MkdirAll(instance.cacheDir, 0o755)
-			go instance.cleanupCache()
+			root := filepath.Join(userCache, "xfilepicker")
+			m.cacheDir = filepath.Join(root, "thumbnails-"+thumbnailCacheVersion)
+			go func() {
+				removeLegacyCache(root)
+				m.cleanupCache()
+			}()
 		}
-
-		// Start workers
-		for range 4 {
-			go instance.worker()
-		}
+		instance = m
 	})
 	return instance
+}
+
+// start initialises the request queue and launches the workers, once.
+func (m *ThumbnailManager) start() {
+	m.startOnce.Do(func() {
+		m.reqLock.Lock()
+		m.reqCond = sync.NewCond(&m.reqLock)
+		m.pending = make(map[string]*thumbJob)
+		m.reqLock.Unlock()
+
+		n := m.workerCount
+		if n <= 0 {
+			n = min(4, runtime.GOMAXPROCS(0))
+		}
+		for range n {
+			go m.worker()
+		}
+	})
+}
+
+// Request asks for the thumbnail of uri. A memory cache hit calls cb before
+// Request returns, with fromMemory set. Otherwise cb is called from a worker
+// goroutine once the thumbnail is ready (callers updating widgets must use
+// fyne.Do), and never if it cannot be made. Calling cancel withdraws the
+// request; a job nobody wants any more is skipped. Unsupported URIs never
+// call back.
+func (m *ThumbnailManager) Request(uri fyne.URI, cb func(img image.Image, fromMemory bool)) (cancel func()) {
+	path, ok := supportedThumbnailPath(uri)
+	if !ok || cb == nil {
+		return func() {}
+	}
+	return m.request(path, thumbStamp{}, cb)
+}
+
+// request is Request for a path whose version may already be known (want),
+// so a memory hit can be checked against it without touching the disk.
+func (m *ThumbnailManager) request(path string, want thumbStamp, cb thumbCallback) (cancel func()) {
+	if img := m.memory.lookup(path, want); img != nil {
+		cb(img, true)
+		return func() {}
+	}
+
+	m.start()
+	m.reqLock.Lock()
+	defer m.reqLock.Unlock()
+
+	job := m.pending[path]
+	if job == nil {
+		job = &thumbJob{path: path, subs: make(map[uint64]thumbCallback, 1)}
+		m.pending[path] = job
+		m.push(job)
+		m.reqCond.Signal()
+	} else if job.queued {
+		// Asked for again: it is wanted now, so serve it next.
+		m.unqueue(job)
+		m.push(job)
+	}
+	m.nextSub++
+	id := m.nextSub
+	job.subs[id] = cb
+	return func() { m.cancel(job, id) }
+}
+
+// push queues job on top of the stack, dropping the oldest queued job when
+// the queue is full.
+func (m *ThumbnailManager) push(job *thumbJob) {
+	if len(m.stack) >= maxQueuedThumbnails {
+		m.drop(m.stack[0])
+	}
+	job.queued = true
+	m.stack = append(m.stack, job)
+}
+
+// unqueue takes a queued job off the stack.
+func (m *ThumbnailManager) unqueue(job *thumbJob) {
+	if i := slices.Index(m.stack, job); i >= 0 {
+		m.stack = slices.Delete(m.stack, i, i+1)
+	}
+	job.queued = false
+}
+
+// drop forgets a queued job entirely; its callbacks will never be called.
+func (m *ThumbnailManager) drop(job *thumbJob) {
+	m.unqueue(job)
+	if m.pending[job.path] == job {
+		delete(m.pending, job.path)
+	}
+}
+
+func (m *ThumbnailManager) cancel(job *thumbJob, id uint64) {
+	m.reqLock.Lock()
+	defer m.reqLock.Unlock()
+	if _, ok := job.subs[id]; !ok {
+		return
+	}
+	delete(job.subs, id)
+	// A running job notices it is unwanted at its next checkpoint.
+	if len(job.subs) == 0 && job.queued {
+		m.drop(job)
+	}
+}
+
+// CancelPending drops every queued request, whoever made it: their callbacks
+// are never called. Jobs already being worked on finish. The dialogs do not
+// use it; they cancel their own requests.
+func (m *ThumbnailManager) CancelPending() {
+	m.reqLock.Lock()
+	defer m.reqLock.Unlock()
+	for len(m.stack) > 0 {
+		m.drop(m.stack[len(m.stack)-1])
+	}
+}
+
+// next blocks until a job is queued and takes the newest one.
+func (m *ThumbnailManager) next() *thumbJob {
+	m.reqLock.Lock()
+	defer m.reqLock.Unlock()
+	for len(m.stack) == 0 {
+		m.reqCond.Wait()
+	}
+	job := m.stack[len(m.stack)-1]
+	m.stack = m.stack[:len(m.stack)-1]
+	job.queued = false
+	return job
+}
+
+func (m *ThumbnailManager) worker() {
+	for {
+		job := m.next()
+		img, save := m.run(job)
+		m.finish(job, img)
+		if save != nil {
+			save()
+		}
+	}
+}
+
+// run makes the thumbnail for job, from the memory cache, the disk cache or
+// the source file. It returns nil on failure or when nobody wants it any more.
+// A newly made thumbnail comes with save, which writes it to the disk cache;
+// the worker calls it after delivering, so the cell paints sooner. (A request
+// arriving in between hits the memory cache, which is filled first.)
+func (m *ThumbnailManager) run(job *thumbJob) (img image.Image, save func()) {
+	info, err := os.Stat(job.path)
+	if err != nil {
+		return nil, nil
+	}
+	stamp := stampOf(job.path, info)
+	if img := m.memory.get(stamp); img != nil {
+		return img, nil
+	}
+	if !m.wanted(job) {
+		return nil, nil
+	}
+
+	key, sidecars := m.cacheKey(job.path, info)
+	if m.failedRecently(key) {
+		return nil, nil
+	}
+	if img := m.loadDiskCache(key); img != nil {
+		m.memory.put(stamp, img)
+		return img, nil
+	}
+	if !m.wanted(job) {
+		return nil, nil
+	}
+
+	thumb, err := m.renderThumbnail(job.path, info.Size(), sidecars)
+	if err != nil {
+		m.markFailed(key)
+		return nil, nil
+	}
+	m.memory.put(stamp, thumb)
+	return thumb, func() { m.writeDiskCache(key, thumb) }
+}
+
+// wanted reports whether job still has a requester. An unwanted job is
+// retired from pending in the same critical section, so a request arriving
+// while the worker abandons it starts a fresh job instead of joining one that
+// will deliver nothing.
+func (m *ThumbnailManager) wanted(job *thumbJob) bool {
+	m.reqLock.Lock()
+	defer m.reqLock.Unlock()
+	if len(job.subs) > 0 {
+		return true
+	}
+	if m.pending[job.path] == job {
+		delete(m.pending, job.path)
+	}
+	return false
+}
+
+// finish retires job and hands img to its requesters, outside the lock.
+func (m *ThumbnailManager) finish(job *thumbJob, img image.Image) {
+	m.reqLock.Lock()
+	subs := job.subs
+	job.subs = nil
+	if m.pending[job.path] == job {
+		delete(m.pending, job.path)
+	}
+	m.reqLock.Unlock()
+
+	if img == nil {
+		return
+	}
+	for _, cb := range subs {
+		cb(img, false)
+	}
+}
+
+func (m *ThumbnailManager) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+func (m *ThumbnailManager) failedRecently(key string) bool {
+	m.reqLock.Lock()
+	defer m.reqLock.Unlock()
+	at, ok := m.failed[key]
+	return ok && m.clock().Sub(at) < thumbnailFailureTTL
+}
+
+func (m *ThumbnailManager) markFailed(key string) {
+	m.reqLock.Lock()
+	defer m.reqLock.Unlock()
+	now := m.clock()
+	if m.failed == nil {
+		m.failed = make(map[string]time.Time)
+	}
+	if len(m.failed) >= 1024 {
+		for k, at := range m.failed {
+			if now.Sub(at) >= thumbnailFailureTTL {
+				delete(m.failed, k)
+			}
+		}
+	}
+	m.failed[key] = now
+}
+
+// newThumbnailImage wraps a thumbnail for the *canvas.Image based API.
+func newThumbnailImage(img image.Image) *canvas.Image {
+	c := canvas.NewImageFromImage(img)
+	c.FillMode = canvas.ImageFillContain
+	return c
 }
 
 // LoadMemoryOnly retrieves a thumbnail from memory cache only.
 // Returns nil if not in memory.
 func (m *ThumbnailManager) LoadMemoryOnly(path string) *canvas.Image {
-	if cached, ok := m.cache.Load(path); ok {
-		return cached.(*canvas.Image)
+	if img := m.memory.newest(path); img != nil {
+		return newThumbnailImage(img)
 	}
 	return nil
 }
 
 // LoadCached retrieves a thumbnail from memory or disk cache without generating
-// one on miss. The callback is only called on cache hit.
+// one on miss. The callback is only called on cache hit, before LoadCached
+// returns. It reads the disk, so call it off the UI thread.
 func (m *ThumbnailManager) LoadCached(uri fyne.URI, callback func(*canvas.Image)) {
 	path, ok := supportedThumbnailPath(uri)
 	if !ok {
 		return
 	}
-
-	if cached, ok := m.cache.Load(path); ok {
-		callback(cached.(*canvas.Image))
+	if img := m.memory.newest(path); img != nil {
+		callback(newThumbnailImage(img))
 		return
 	}
-
-	if img := m.loadDiskCache(path); img != nil {
-		callback(img)
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	key, _ := m.cacheKey(path, info)
+	if img := m.loadDiskCache(key); img != nil {
+		m.memory.put(stampOf(path, info), img)
+		callback(newThumbnailImage(img))
 	}
 }
 
+// Load retrieves a thumbnail, generating it on a background worker when it is
+// not cached. The callback runs on the worker goroutine (or synchronously on
+// a memory hit) and is not called when no thumbnail can be made.
 func (m *ThumbnailManager) Load(uri fyne.URI, callback func(*canvas.Image)) {
-	path, ok := supportedThumbnailPath(uri)
-	if !ok {
-		return
-	}
-
-	if cached, ok := m.cache.Load(path); ok {
-		callback(cached.(*canvas.Image))
-		return
-	}
-
-	// Check disk cache before queuing
-	if img := m.loadDiskCache(path); img != nil {
-		callback(img)
-		return
-	}
-
-	// LIFO Queue Logic
-	m.reqLock.Lock()
-	// If queue is full, drop the OLDEST request (at index 0)
-	// Keeps the set of pending requests small and relevant
-	if len(m.requests) >= 100 {
-		// Drop first
-		m.requests = m.requests[1:]
-	}
-	m.requests = append(m.requests, thumbnailRequest{uri: uri, callback: callback})
-	m.reqCond.Signal()
-	m.reqLock.Unlock()
+	m.Request(uri, func(img image.Image, _ bool) {
+		callback(newThumbnailImage(img))
+	})
 }
 
-// PrewarmDirectory attempts to load thumbnails from disk cache into memory in the background.
-func (m *ThumbnailManager) PrewarmDirectory(uris []fyne.URI) {
-	if m.cacheDir == "" {
-		return
-	}
-
-	go func() {
-		for _, uri := range uris {
-			path, ok := supportedThumbnailPath(uri)
-			if !ok {
-				continue
-			}
-
-			// Skip if already in memory
-			if _, ok := m.cache.Load(path); ok {
-				continue
-			}
-
-			// This reads the source metadata and first 32KB to compute the key,
-			// but never generates a missing thumbnail.
-			_ = m.loadDiskCache(path)
-			// Small sleep to avoid I/O spikes
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
-}
-
-func (m *ThumbnailManager) worker() {
-	for {
-		m.reqLock.Lock()
-		for len(m.requests) == 0 {
-			m.reqCond.Wait()
-		}
-		// Pop LAST request (LIFO)
-		lastIdx := len(m.requests) - 1
-		req := m.requests[lastIdx]
-		m.requests = m.requests[:lastIdx]
-		m.reqLock.Unlock()
-
-		path := req.uri.Path()
-
-		if cached, ok := m.cache.Load(path); ok {
-			req.callback(cached.(*canvas.Image))
-			continue
-		}
-
-		var img image.Image
-		var err error
-
-		ext := strings.ToLower(filepath.Ext(path))
-		if isSupportedImage(ext) {
-			img, err = loadImage(path)
-		} else if isSupportedVideo(ext) {
-			img, err = m.generateVideoThumbnail(path)
-			if ext == ".mp4" && (err != nil || img == nil) {
-				img, err = loadAudioArtwork(path)
-			}
-		} else if isSupportedAudio(ext) {
-			img, err = loadAudioArtwork(path)
-		}
-
-		if err != nil || img == nil {
-			continue
-		}
-
-		// Resize and letterbox
-		// Use fileIconSize * 2 for high density displays (128px)
-		const targetSize = 128
-		dst := image.NewRGBA(image.Rect(0, 0, targetSize, targetSize))
-
-		// Fill with black
-		draw.Draw(dst, dst.Bounds(), &image.Uniform{image.Black}, image.Point{}, draw.Src)
-
-		// Calculate scaled dimensions
-		srcBounds := img.Bounds()
-		srcW, srcH := srcBounds.Dx(), srcBounds.Dy()
-		var scaledW, scaledH int
-
-		// Avoid division by zero
-		if srcW == 0 || srcH == 0 {
-			continue
-		}
-
-		ratio := float64(srcW) / float64(srcH)
-		if ratio > 1 {
-			// Landscape or square
-			scaledW = targetSize
-			scaledH = int(float64(targetSize) / ratio)
-		} else {
-			// Portrait
-			scaledH = targetSize
-			scaledW = int(float64(targetSize) * ratio)
-		}
-
-		// Center
-		xBase := (targetSize - scaledW) / 2
-		yBase := (targetSize - scaledH) / 2
-		targetRect := image.Rect(xBase, yBase, xBase+scaledW, yBase+scaledH)
-
-		// Use ApproxBiLinear for speed
-		draw.ApproxBiLinear.Scale(dst, targetRect, img, srcBounds, draw.Over, nil)
-
-		canvasImg := canvas.NewImageFromImage(dst)
-		canvasImg.FillMode = canvas.ImageFillContain
-
-		m.cache.Store(path, canvasImg)
-
-		// Save to disk cache
-		if m.cacheDir != "" {
-			if key, err := m.generateCacheKey(path); err == nil {
-				cachePath := filepath.Join(m.cacheDir, key+".jpg")
-				f, err := os.Create(cachePath)
-				if err == nil {
-					_ = jpeg.Encode(f, dst, &jpeg.Options{Quality: 85})
-					f.Close()
-					m.markCacheAccessed(cachePath)
-				}
-			}
-		}
-
-		req.callback(canvasImg)
-	}
-}
-
-func loadImage(path string) (image.Image, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	img, _, err := image.Decode(f)
-	return img, err
-}
-
-func (m *ThumbnailManager) generateVideoThumbnail(path string) (image.Image, error) {
-	// 1. Get duration
-	duration, err := m.getVideoDuration(path)
-	if err != nil {
-		// Fallback to 1 second if duration parsing fails
-		duration = 1 * time.Second
-	}
-
-	// 2. Calculate seek time (middle)
-	seekTime := duration / 2
-	seekStr := fmt.Sprintf("%02d:%02d:%02d.%03d",
-		int(seekTime.Hours()),
-		int(seekTime.Minutes())%60,
-		int(seekTime.Seconds())%60,
-		seekTime.Milliseconds()%1000)
-
-	// ffmpeg -ss <seek> -i <file> -vframes 1 -f image2 -
-	// Note: Putting -ss before -i is faster (input seeking) but less accurate.
-	// For thumbnails, input seeking is usually fine and much faster.
-	cmd := exec.Command(m.ffmpegPath, "-ss", seekStr, "-i", path, "-vframes", "1", "-f", "image2", "-strict", "unofficial", "-")
-	applyHiddenWindow(cmd)
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	if err := cmd.Run(); err != nil {
-		return nil, err
-	}
-
-	img, _, err := image.Decode(&buf)
-	return img, err
-}
-
-func (m *ThumbnailManager) getVideoDuration(path string) (time.Duration, error) {
-	// ffmpeg -i <file> 2>&1 | grep "Duration"
-	cmd := exec.Command(m.ffmpegPath, "-i", path)
-	applyHiddenWindow(cmd)
-	// ffmpeg prints to stderr
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	// Run usually fails because no output file is specified, but we get the info
-	_ = cmd.Run()
-
-	out := stderr.String()
-	// Regex for "Duration: HH:MM:SS.mm"
-	re := regexp.MustCompile(`Duration: (\d{2}):(\d{2}):(\d{2})\.(\d{2})`)
-	matches := re.FindStringSubmatch(out)
-	if len(matches) < 5 {
-		return 0, fmt.Errorf("could not find duration in output")
-	}
-
-	hours := 0
-	minutes := 0
-	seconds := 0
-	centiseconds := 0
-
-	fmt.Sscanf(matches[1], "%d", &hours)
-	fmt.Sscanf(matches[2], "%d", &minutes)
-	fmt.Sscanf(matches[3], "%d", &seconds)
-	fmt.Sscanf(matches[4], "%d", &centiseconds)
-
-	duration := time.Duration(hours)*time.Hour +
-		time.Duration(minutes)*time.Minute +
-		time.Duration(seconds)*time.Second +
-		time.Duration(centiseconds*10)*time.Millisecond
-
-	return duration, nil
-}
-
-func isSupportedImage(ext string) bool {
-	return ext == ".jpg" || ext == ".jpeg" || ext == ".png"
-}
-
-func isSupportedVideo(ext string) bool {
-	return ext == ".mp4" || ext == ".mkv" || ext == ".avi" || ext == ".webm" || ext == ".mov"
-}
-
-func isSupportedAudio(ext string) bool {
-	switch ext {
-	case ".mp3", ".m4a", ".mp4", ".flac", ".ogg", ".oga", ".opus", ".wav":
-		return true
-	default:
-		return false
-	}
-}
+// PrewarmDirectory used to preload disk thumbnails into memory.
+//
+// Deprecated: the memory LRU and the workers' inline disk lookup make cached
+// thumbnails appear without prewarming; this is a no-op.
+func (m *ThumbnailManager) PrewarmDirectory(uris []fyne.URI) {}
 
 func supportedThumbnailPath(uri fyne.URI) (string, bool) {
 	if uri == nil || uri.Scheme() != "file" {
 		return "", false
 	}
 
-	path := uri.Path()
+	path := osPath(uri) // \\server\share\... for a network share
 	ext := strings.ToLower(filepath.Ext(path))
 	if !isSupportedImage(ext) && !isSupportedVideo(ext) && !isSupportedAudio(ext) {
 		return "", false
@@ -366,144 +423,82 @@ func supportedThumbnailPath(uri fyne.URI) (string, bool) {
 	return path, true
 }
 
-func (m *ThumbnailManager) generateCacheKey(path string) (string, error) {
+// cacheKey derives the disk cache key from metadata alone: the absolute path,
+// size and modification time, plus the thumbnail format. Reading content
+// would cost a disk read per file just to look a thumbnail up; an in-place
+// rewrite that keeps both size and mtime is not detected. For audio files
+// the key also covers the folder's artwork sidecars, which are returned for
+// reuse when the thumbnail has to be made.
+func (m *ThumbnailManager) cacheKey(path string, info os.FileInfo) (string, []audioArtworkCandidate) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		absPath = path
 	}
-
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return "", err
-	}
-
 	h := sha256.New()
-	// Key factor 1 & 2: Path and ModTime
-	h.Write([]byte(absPath))
-	h.Write([]byte(info.ModTime().String()))
-	h.Write([]byte(fmt.Sprintf("%d", info.Size())))
+	fmt.Fprintf(h, "%s\x00%d\x00%d\x00%s\x00%d", absPath, info.Size(), info.ModTime().UnixNano(), thumbnailCacheVersion, thumbnailSize)
+
+	var sidecars []audioArtworkCandidate
 	if isSupportedAudio(strings.ToLower(filepath.Ext(absPath))) {
-		addAudioSidecarCacheState(h, filepath.Dir(absPath))
+		var sig string
+		sig, sidecars = m.audioSidecars(filepath.Dir(absPath))
+		h.Write([]byte{0})
+		h.Write([]byte(sig))
 	}
-
-	// Key factor 3: Partial content (32KB)
-	f, err := os.Open(absPath)
-	if err == nil {
-		defer f.Close()
-		buf := make([]byte, 32*1024)
-		n, _ := f.Read(buf)
-		h.Write(buf[:n])
-	}
-
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), sidecars
 }
 
-func addAudioSidecarCacheState(h interface{ Write([]byte) (int, error) }, directory string) {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !isAudioArtworkExtension(strings.ToLower(filepath.Ext(entry.Name()))) {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		_, _ = h.Write([]byte(entry.Name()))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(info.ModTime().String()))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(fmt.Sprintf("%d", info.Size())))
-		_, _ = h.Write([]byte{0})
-	}
+// sidecarState is the memoised artwork scan of one folder.
+type sidecarState struct {
+	dirMod     int64 // folder mtime when scanned
+	sig        string
+	candidates []audioArtworkCandidate
 }
 
-func (m *ThumbnailManager) loadDiskCache(path string) *canvas.Image {
-	if m.cacheDir == "" {
-		return nil
-	}
+const (
+	// maxSidecarDirs bounds the folder memo; it is simply reset when full.
+	maxSidecarDirs = 128
+	// sidecarSettle is how long a folder must be unchanged before its
+	// artwork scan is memoised.
+	sidecarSettle = 3 * time.Second
+)
 
-	key, err := m.generateCacheKey(path)
+// audioSidecars returns a signature of the artwork images in dir (names,
+// sizes and mtimes) and the candidates themselves. The scan is memoised per
+// folder and repeated only when the folder's mtime changes, which happens
+// when artwork is added, removed or renamed (not when a file is rewritten in
+// place). Folders changed in the last few seconds are scanned every time.
+func (m *ThumbnailManager) audioSidecars(dir string) (string, []audioArtworkCandidate) {
+	info, err := os.Stat(dir)
 	if err != nil {
-		return nil
+		return "", nil
+	}
+	dirMod := info.ModTime().UnixNano()
+
+	m.sidecarLock.Lock()
+	s, ok := m.sidecars[dir]
+	m.sidecarLock.Unlock()
+	if ok && s.dirMod == dirMod {
+		return s.sig, s.candidates
 	}
 
-	cachePath := filepath.Join(m.cacheDir, key+".jpg")
-	if _, err := os.Stat(cachePath); err != nil {
-		return nil
+	candidates, _ := scanAudioArtwork(dir)
+	h := sha256.New()
+	for _, c := range candidates {
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", c.name, c.size, c.mod)
+	}
+	s = sidecarState{dirMod: dirMod, sig: hex.EncodeToString(h.Sum(nil)), candidates: candidates}
+	if m.clock().Sub(info.ModTime()) < sidecarSettle {
+		// Timestamps are coarse (from a few ms up to 2s, depending on the
+		// file system), so a folder changed this recently could change
+		// again without its mtime moving. Only settled folders are memoised.
+		return s.sig, s.candidates
 	}
 
-	img, err := loadImage(cachePath)
-	if err != nil {
-		return nil
+	m.sidecarLock.Lock()
+	if m.sidecars == nil || len(m.sidecars) >= maxSidecarDirs {
+		m.sidecars = make(map[string]sidecarState)
 	}
-
-	m.markCacheAccessed(cachePath)
-	canvasImg := canvas.NewImageFromImage(img)
-	canvasImg.FillMode = canvas.ImageFillContain
-	m.cache.Store(path, canvasImg)
-	return canvasImg
-}
-
-func (m *ThumbnailManager) markCacheAccessed(cachePath string) {
-	// Do not rely on filesystem atime: it is often disabled, rounded, or delayed
-	// across platforms. Cache file mtime is app-owned and represents last access.
-	now := time.Now()
-	_ = os.Chtimes(cachePath, now, now)
-}
-
-func (m *ThumbnailManager) cleanupCache() {
-	if m.cacheDir == "" {
-		return
-	}
-
-	files, err := os.ReadDir(m.cacheDir)
-	if err != nil {
-		return
-	}
-
-	type fileInfo struct {
-		name string
-		size int64
-		time time.Time
-	}
-
-	var cachedFiles []fileInfo
-	var totalSize int64
-
-	for _, f := range files {
-		if f.IsDir() || filepath.Ext(f.Name()) != ".jpg" {
-			continue
-		}
-		info, err := f.Info()
-		if err != nil {
-			continue
-		}
-		cachedFiles = append(cachedFiles, fileInfo{
-			name: f.Name(),
-			size: info.Size(),
-			time: info.ModTime(),
-		})
-		totalSize += info.Size()
-	}
-
-	if totalSize <= MaxCacheSize && len(cachedFiles) <= MaxCacheFiles {
-		return
-	}
-
-	// LRU: Sort by app-maintained last access time ascending (oldest first).
-	sort.Slice(cachedFiles, func(i, j int) bool {
-		return cachedFiles[i].time.Before(cachedFiles[j].time)
-	})
-
-	for _, f := range cachedFiles {
-		if totalSize <= int64(float64(MaxCacheSize)*0.8) && len(cachedFiles) <= int(float64(MaxCacheFiles)*0.8) {
-			break
-		}
-		_ = os.Remove(filepath.Join(m.cacheDir, f.name))
-		totalSize -= f.size
-		cachedFiles = cachedFiles[1:]
-	}
+	m.sidecars[dir] = s
+	m.sidecarLock.Unlock()
+	return s.sig, s.candidates
 }

@@ -17,6 +17,13 @@ type typeSearchEntry struct {
 	// onEscape is invoked after the text has been cleared in response to Escape,
 	// letting the dialog move focus away from the search box.
 	onEscape func()
+	// onKey may take keys that leave the box for the results (Down, Up,
+	// Page Down); it reports whether it did.
+	onKey func(fyne.KeyName) bool
+	// onShortcut gets non-editing shortcuts (navigation) first.
+	onShortcut func(fyne.Shortcut) bool
+	// onFocusChanged reports the box gaining and losing the keyboard.
+	onFocusChanged func(bool)
 }
 
 func newTypeSearchEntry() *typeSearchEntry {
@@ -36,5 +43,29 @@ func (e *typeSearchEntry) TypedKey(key *fyne.KeyEvent) {
 		}
 		return
 	}
+	if e.onKey != nil && e.onKey(key.Name) {
+		return
+	}
 	e.Entry.TypedKey(key)
+}
+
+func (e *typeSearchEntry) TypedShortcut(s fyne.Shortcut) {
+	if e.onShortcut != nil && e.onShortcut(s) {
+		return
+	}
+	e.Entry.TypedShortcut(s)
+}
+
+func (e *typeSearchEntry) FocusGained() {
+	e.Entry.FocusGained()
+	if e.onFocusChanged != nil {
+		e.onFocusChanged(true)
+	}
+}
+
+func (e *typeSearchEntry) FocusLost() {
+	e.Entry.FocusLost()
+	if e.onFocusChanged != nil {
+		e.onFocusChanged(false)
+	}
 }

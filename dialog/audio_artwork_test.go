@@ -9,7 +9,6 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -67,9 +66,7 @@ func TestThumbnailManagerLoadsAudioArtwork(t *testing.T) {
 	writeAudioArtworkTestFile(t, path, []byte("audio"))
 	writeAudioArtworkTestFile(t, filepath.Join(dir, "folder.png"), encodeAudioArtworkTestImage(t, "png", 48, 24, color.NRGBA{G: 220, A: 255}))
 
-	manager := &ThumbnailManager{requests: make([]thumbnailRequest, 0, 1)}
-	manager.reqCond = sync.NewCond(&manager.reqLock)
-	go manager.worker()
+	manager := &ThumbnailManager{}
 
 	result := make(chan *canvas.Image, 1)
 	manager.Load(storage.NewFileURI(path), func(img *canvas.Image) {
@@ -81,8 +78,9 @@ func TestThumbnailManagerLoadsAudioArtwork(t *testing.T) {
 		if img == nil || img.Image == nil {
 			t.Fatal("missing audio thumbnail")
 		}
-		if got := img.Image.Bounds().Size(); got.X != 128 || got.Y != 128 {
-			t.Fatalf("dimensions = %v, want 128x128", got)
+		// Artwork smaller than the thumbnail size keeps its own size and shape.
+		if got := img.Image.Bounds().Size(); got.X != 48 || got.Y != 24 {
+			t.Fatalf("dimensions = %v, want 48x24", got)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for audio thumbnail")
@@ -116,6 +114,91 @@ func TestAudioThumbnailCacheKeyIncludesSidecars(t *testing.T) {
 	}
 	if before == after {
 		t.Fatal("cache key unchanged after sidecar addition")
+	}
+
+	// The key is stable while the folder is unchanged.
+	again, err := manager.generateCacheKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != after {
+		t.Fatal("cache key changed although nothing changed")
+	}
+
+	// Renaming artwork changes the folder, so the key follows.
+	if err := os.Rename(filepath.Join(dir, "cover.jpg"), filepath.Join(dir, "folder.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := manager.generateCacheKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed == after {
+		t.Fatal("cache key unchanged after sidecar rename")
+	}
+}
+
+func TestAudioSidecarScanIsMemoisedOnlyForSettledFolders(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "track.mp3")
+	writeAudioArtworkTestFile(t, path, []byte("audio"))
+	manager := &ThumbnailManager{}
+
+	// A folder that just changed is rescanned every time: its mtime might
+	// not move on the next change (coarse timestamps), so a memo could go
+	// stale. Here the artwork is added and the folder mtime reset to the
+	// very same value, as a coarse file system would report it.
+	setDirTime := func(at time.Time) {
+		t.Helper()
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recent := time.Now()
+	setDirTime(recent)
+	before, _ := manager.audioSidecars(dir)
+	writeAudioArtworkTestFile(t, filepath.Join(dir, "cover.jpg"), encodeAudioArtworkTestImage(t, "jpeg", 20, 20, color.NRGBA{R: 200, A: 255}))
+	setDirTime(recent)
+	if sig, _ := manager.audioSidecars(dir); sig == before {
+		t.Fatal("recently changed folder was served from the memo")
+	}
+
+	// A settled folder is memoised: the same trick now goes unnoticed, which
+	// is the accepted cost of not re-reading every folder for every track.
+	settled := time.Now().Add(-time.Minute)
+	setDirTime(settled)
+	memo, _ := manager.audioSidecars(dir)
+	if err := os.Remove(filepath.Join(dir, "cover.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	setDirTime(settled)
+	if sig, _ := manager.audioSidecars(dir); sig != memo {
+		t.Fatal("settled folder was rescanned although its mtime is unchanged")
+	}
+}
+
+func TestLoadAudioArtworkFromUsesGivenCandidates(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "track.wav")
+	writeAudioArtworkTestFile(t, path, []byte("audio"))
+	writeAudioArtworkTestFile(t, filepath.Join(dir, "cover.png"), encodeAudioArtworkTestImage(t, "png", 12, 34, color.NRGBA{B: 200, A: 255}))
+	candidates, err := scanAudioArtwork(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].size == 0 || candidates[0].mod == 0 {
+		t.Fatalf("candidates = %+v, want cover.png with size and mtime", candidates)
+	}
+
+	artwork, err := loadAudioArtworkFrom(path, candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := artwork.Bounds().Size(); got.X != 12 || got.Y != 34 {
+		t.Fatalf("dimensions = %v, want cover.png", got)
+	}
+	if _, err := loadAudioArtworkFrom(path, nil); err == nil {
+		t.Fatal("artwork found without candidates")
 	}
 }
 

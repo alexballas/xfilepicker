@@ -45,10 +45,25 @@ func fileOpenOSOverride(f *fileDialog) bool {
 	if _, ok := f.parent.(driver.NativeWindow); !ok {
 		return false // Use the built-in dialog for windows without native support.
 	}
+	// deliver runs a result callback on the UI thread, then SetOnClosed's.
+	deliver := func(fn func()) {
+		fyne.Do(func() {
+			fn()
+			if f.onClosed != nil {
+				f.onClosed()
+			}
+		})
+	}
+	accept := func(label string) string {
+		if f.confirmText != "" {
+			return f.confirmText
+		}
+		return label
+	}
 
 	if f.isSaveMode() {
 		options := &filechooser.SaveFileOptions{
-			AcceptLabel: lang.L("Save"),
+			AcceptLabel: accept(lang.L("Save")),
 		}
 		if f.dir != nil {
 			options.CurrentFolder = f.dir.Path()
@@ -58,11 +73,15 @@ func fileOpenOSOverride(f *fileDialog) bool {
 		}
 		options.Filters, options.CurrentFilter = convertFilterForPortal(f.extensionFilter)
 		windowHandle := windowHandleForPortal(f.parent)
+		title := lang.L("Save File")
+		if f.titleOverride != "" {
+			title = f.titleOverride
+		}
 
 		go func() {
-			uris, err := filechooser.SaveFile(windowHandle, lang.L("Save File"), options)
+			uris, err := filechooser.SaveFile(windowHandle, title, options)
 			if err != nil {
-				fyne.Do(func() {
+				deliver(func() {
 					if f.saveCallback != nil {
 						f.saveCallback(nil, err)
 					}
@@ -70,7 +89,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 				return
 			}
 			if len(uris) == 0 {
-				fyne.Do(func() {
+				deliver(func() {
 					if f.saveCallback != nil {
 						f.saveCallback(nil, nil)
 					}
@@ -80,7 +99,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 
 			uri, err := storage.ParseURI(uris[0])
 			if err != nil {
-				fyne.Do(func() {
+				deliver(func() {
 					if f.saveCallback != nil {
 						f.saveCallback(nil, err)
 					}
@@ -89,7 +108,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 			}
 
 			writer, err := storage.Writer(uri)
-			fyne.Do(func() {
+			deliver(func() {
 				if f.saveCallback != nil {
 					f.saveCallback(writer, err)
 				}
@@ -99,7 +118,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 	}
 
 	options := &filechooser.OpenFileOptions{
-		AcceptLabel: lang.L("Open"),
+		AcceptLabel: accept(lang.L("Open")),
 		Multiple:    f.allowMultiple,
 		Directory:   f.isFolderMode(),
 	}
@@ -109,16 +128,19 @@ func fileOpenOSOverride(f *fileDialog) bool {
 
 	options.Filters, options.CurrentFilter = convertFilterForPortal(f.extensionFilter)
 	windowHandle := windowHandleForPortal(f.parent)
+	titleNoun := lang.L("File")
+	if f.isFolderMode() {
+		titleNoun = lang.L("Folder")
+	}
+	title := lang.L("Open") + " " + titleNoun
+	if f.titleOverride != "" {
+		title = f.titleOverride
+	}
 
 	go func() {
-		titleNoun := lang.L("File")
-		if f.isFolderMode() {
-			titleNoun = lang.L("Folder")
-		}
-		title := lang.L("Open") + " " + titleNoun
 		uris, err := filechooser.OpenFile(windowHandle, title, options)
 		if err != nil {
-			fyne.Do(func() {
+			deliver(func() {
 				if f.isFolderMode() {
 					if f.folderCallback != nil {
 						f.folderCallback(nil, err)
@@ -132,7 +154,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 			return
 		}
 		if len(uris) == 0 {
-			fyne.Do(func() {
+			deliver(func() {
 				if f.isFolderMode() {
 					if f.folderCallback != nil {
 						f.folderCallback(nil, nil)
@@ -155,7 +177,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 			if err == nil {
 				dir, err = storage.ListerForURI(resolveDocPortalURI(uri))
 			}
-			fyne.Do(func() {
+			deliver(func() {
 				if f.folderCallback != nil {
 					f.folderCallback(dir, err)
 				}
@@ -185,7 +207,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 			readers = nil
 		}
 
-		fyne.Do(func() {
+		deliver(func() {
 			if f.callback != nil {
 				f.callback(readers, err)
 			}

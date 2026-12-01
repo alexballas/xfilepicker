@@ -22,7 +22,8 @@ func TestFileDialog_CopyPath(t *testing.T) {
 	uri := storage.NewFileURI("/tmp/demo-folder/demo-file.txt")
 	d.CopyPath(uri)
 
-	if got, want := a.Clipboard().Content(), "/tmp/demo-folder/demo-file.txt"; got != want {
+	// The path is copied in the platform's own form.
+	if got, want := a.Clipboard().Content(), filepath.FromSlash("/tmp/demo-folder/demo-file.txt"); got != want {
 		t.Fatalf("expected clipboard content %q, got %q", want, got)
 	}
 }
@@ -75,7 +76,7 @@ func TestFileDialogUsesParentSize(t *testing.T) {
 	w := a.NewWindow("Test")
 	w.SetContent(widget.NewLabel("parent"))
 	w.Resize(fyne.NewSize(560, 400))
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, false).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, false).(*fileDialog)
 	d.Show()
 	defer d.Hide()
 
@@ -93,7 +94,7 @@ func TestFileDialogResizeBeforeShow(t *testing.T) {
 	w := a.NewWindow("Test")
 	w.SetContent(widget.NewLabel("parent"))
 	w.Resize(fyne.NewSize(800, 600))
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, false).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, false).(*fileDialog)
 	wantDialogSize := fyne.NewSize(420, 320)
 	d.Resize(wantDialogSize)
 	d.Show()
@@ -131,7 +132,7 @@ func TestFolderDialog_RefreshDirOnlyShowsDirectories(t *testing.T) {
 	if len(d.fileList.filtered) != 1 {
 		t.Fatalf("expected exactly 1 visible item in folder mode, got %d", len(d.fileList.filtered))
 	}
-	if got := d.fileList.filtered[0].Path(); got != dirChild {
+	if got := nativePath(d.fileList.filtered[0]); got != dirChild {
 		t.Fatalf("expected only directory %q, got %q", dirChild, got)
 	}
 }
@@ -156,7 +157,7 @@ func TestFolderDialog_OpenUsesSelectionOrCurrentDirectory(t *testing.T) {
 			opened = append(opened, "")
 			return
 		}
-		opened = append(opened, dir.Path())
+		opened = append(opened, nativePath(dir))
 	}, w).(*fileDialog)
 
 	d.makeUI()
@@ -177,7 +178,7 @@ func TestFolderDialog_OpenUsesSelectionOrCurrentDirectory(t *testing.T) {
 
 	selectedIdx := -1
 	for i, u := range d.fileList.filtered {
-		if u.Path() == dirChild {
+		if nativePath(u) == dirChild {
 			selectedIdx = i
 			break
 		}
@@ -221,7 +222,7 @@ func TestFolderDialog_EnterNavigatesSelectedDirectory(t *testing.T) {
 
 	selectedIdx := -1
 	for i, u := range d.fileList.filtered {
-		if u.Path() == dirChild {
+		if nativePath(u) == dirChild {
 			selectedIdx = i
 			break
 		}
@@ -234,7 +235,7 @@ func TestFolderDialog_EnterNavigatesSelectedDirectory(t *testing.T) {
 	w.Canvas().Unfocus()
 	d.typedKeyHook(&fyne.KeyEvent{Name: fyne.KeyReturn})
 
-	if d.dir == nil || d.dir.Path() != dirChild {
+	if d.dir == nil || nativePath(d.dir) != dirChild {
 		t.Fatalf("expected Enter to navigate to %q, got %v", dirChild, d.dir)
 	}
 	if callbacks != 0 {
@@ -313,10 +314,10 @@ func TestFileSaveDialog_SelectUpdatesNameEntry(t *testing.T) {
 	fileIdx := -1
 	dirIdx := -1
 	for i, u := range d.fileList.filtered {
-		if u.Path() == fileChild {
+		if nativePath(u) == fileChild {
 			fileIdx = i
 		}
-		if u.Path() == dirChild {
+		if nativePath(u) == dirChild {
 			dirIdx = i
 		}
 	}
@@ -368,7 +369,7 @@ func TestFileSaveDialog_SaveNewFileReturnsWriter(t *testing.T) {
 	if gotWriter == nil {
 		t.Fatal("expected save callback to return a writer")
 	}
-	if got, want := gotWriter.URI().Path(), filepath.Join(root, "new.txt"); got != want {
+	if got, want := nativePath(gotWriter.URI()), filepath.Join(root, "new.txt"); got != want {
 		t.Fatalf("expected writer URI %q, got %q", want, got)
 	}
 	_ = gotWriter.Close()
@@ -406,7 +407,7 @@ func TestFileSaveDialog_OverwriteUsesConfirmation(t *testing.T) {
 	confirmCalls := 0
 	d.confirmOverwrite = func(target fyne.URI, confirm func(bool)) {
 		confirmCalls++
-		if target == nil || target.Path() != existing {
+		if target == nil || nativePath(target) != existing {
 			t.Fatalf("expected overwrite target %q, got %v", existing, target)
 		}
 		confirm(false)
@@ -492,7 +493,7 @@ func TestFileDialog_PointerSelectionFocusesListForKeyboard(t *testing.T) {
 		}
 	}
 
-	d := NewFileOpen(func([]fyne.URIReadCloser, error) {}, w, true).(*fileDialog)
+	d := NewFileOpen(closeReaders, w, true).(*fileDialog)
 	// Render the real dialog UI into the window so the list is part of the
 	// canvas focus tree (the focus manager only focuses objects it can find).
 	w.SetContent(d.makeUI())
