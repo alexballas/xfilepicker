@@ -5,17 +5,42 @@ permissions:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }}${{ matrix.tags && format(' ({0})', matrix.tags) || '' }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        tags: ["", "flatpak"]
+        include:
+          - os: ubuntu-latest
+            tags: ""
+          - os: ubuntu-latest
+            tags: flatpak
+          # The native code (Quick Access bookmarks, Finder favourites,
+          # macOS packages, Windows drives and network paths) only builds and
+          # runs on its own platform, so each is tested there.
+          - os: windows-latest
+            tags: ""
+          - os: macos-latest
+            tags: ""
+    defaults:
+      run:
+        shell: bash
+    env:
+      # refyne's GLFW driver and the native sidebar sources need cgo.
+      CGO_ENABLED: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Install desktop dependencies
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libwayland-dev libxkbcommon-dev xorg-dev xvfb
+      - name: Vet
+        run: go vet -tags "${{ matrix.tags }}" ./...
       - name: Test
+        if: runner.os == 'Linux'
         run: xvfb-run -a go test -race -tags "${{ matrix.tags }}" ./...
+      - name: Test
+        if: runner.os != 'Linux'
+        run: go test -race -tags "${{ matrix.tags }}" ./...
