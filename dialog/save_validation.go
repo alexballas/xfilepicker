@@ -136,8 +136,8 @@ type saveCheck struct {
 // checkSaveName checks the typed save name. A plain name is answered from
 // the listing; a path ("drafts/report.txt", "~/x.txt") needs its folder to
 // exist, which is checked on disk for local paths.
-func (f *fileDialog) checkSaveName(text string) saveCheck {
-	text = strings.TrimSpace(text)
+func (f *fileDialog) checkSaveName(raw string) saveCheck {
+	text := unquotePath(raw)
 	if text == "" {
 		return saveCheck{empty: true}
 	}
@@ -160,7 +160,31 @@ func (f *fileDialog) checkSaveName(text string) saveCheck {
 		return c
 	}
 
-	target, err := f.saveTargetURI(text)
+	// The checks below go to disk. A watch reload has no new name to check,
+	// and must not wait on a typed path's share that stopped answering (any
+	// folder on the path may be a mount or a link to one). Its answer may
+	// be stale; Save checks again, and says why it cannot save.
+	key := raw
+	if f.dir != nil {
+		key = f.dir.String() + "\x00" + raw
+	}
+	if f.watchCommit {
+		if f.diskCheck.key == key && f.diskCheck.c.err == nil {
+			return f.diskCheck.c
+		}
+		// Not checked, or refused before: the folder may be back. Leave
+		// Save usable; it checks again.
+		return c
+	}
+	c = f.checkSaveNameOnDisk(raw, base, c)
+	f.diskCheck.key, f.diskCheck.c = key, c
+	return c
+}
+
+// checkSaveNameOnDisk completes c for a typed path with a folder part,
+// checking the folder (and the file) on disk for local paths.
+func (f *fileDialog) checkSaveNameOnDisk(raw, base string, c saveCheck) saveCheck {
+	target, err := f.saveTargetURI(raw) // as saving resolves it: unquoted once
 	if err != nil {
 		c.err = errors.New(lang.L("Invalid file name"))
 		return c
@@ -214,6 +238,6 @@ func (f *fileDialog) listedEntry(name string) *fileEntry {
 // looksLikeFileName reports whether a typed save name is a file name worth
 // coming back to (it has an extension), rather than a folder being typed.
 func looksLikeFileName(s string) bool {
-	_, base := splitTypedName(s, runtime.GOOS)
+	_, base := splitTypedName(unquotePath(s), runtime.GOOS)
 	return base != "" && stemLength(base) < len([]rune(base))
 }

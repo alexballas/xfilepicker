@@ -130,6 +130,28 @@ type fileDialog struct {
 	// lastSaveName is the last typed text that looked like a file name; it
 	// comes back after the name field was used to open a folder.
 	lastSaveName string
+	// watchStop ends the folder watch (see folder_watch.go);
+	// checkingFolders are the folders (URI strings) a check is running for.
+	watchStop       chan struct{}
+	checkingFolders map[string]bool
+	// watchCommit is set while a watch reload commits; diskCheck is the
+	// last save name checked on disk (see checkSaveName).
+	watchCommit bool
+	diskCheck   struct {
+		key string
+		c   saveCheck
+	}
+	// shownSaveCheck is the save-name check the footer shows.
+	shownSaveCheck saveCheck
+	// saveNameEdited records a name edit made while a listing was pending,
+	// to be revealed when it is shown.
+	saveNameEdited bool
+	// filterGen counts changes of the active file type filter, so work
+	// started under an older one can tell.
+	filterGen int
+	// revealedSaveKey is the file revealSaveName selected because the typed
+	// name matched it; it is deselected when the name moves on.
+	revealedSaveKey string
 	// nameActive is set when the name field gains the keyboard and cleared
 	// when the user selects in the listing: it decides whether the confirm
 	// button saves the name or opens a selected folder.
@@ -279,6 +301,7 @@ func (f *fileDialog) Show() {
 		req.onCommitted = f.revealSaveName
 	}
 	f.loadDir(start, req)
+	f.startFolderWatch()
 	f.focusInitial()
 	// Volumes and bookmarks come and go between dialogs: look again.
 	f.sidebar.refresh()
@@ -315,7 +338,12 @@ func (f *fileDialog) hide() {
 	wasShown := f.shown
 	// First, so what closes below does not hand focus around.
 	f.shown = false
+	f.stopFolderWatch()
 	f.cancelLoads()
+	if f.pendingReq.auto {
+		// Not a navigation to resume on the next Show.
+		f.pendingDir, f.pendingReq = nil, loadRequest{}
+	}
 	if f.fileList != nil {
 		f.fileList.stopThumbnails()
 	}
@@ -605,10 +633,22 @@ func (f *fileDialog) Select(id int) {
 		return
 	}
 	uri := f.fileList.filtered[id]
+	if !f.selectable(uri) {
+		// A muted file in a folder dialog: like a click beside the items,
+		// so Choose Folder plainly means the folder shown.
+		f.clearSelection()
+		return
+	}
 	f.selected = make(map[string]fyne.URI)
 	f.selected[uri.String()] = uri
 	f.anchorKey = uri.String()
 	f.selectionChanged()
+}
+
+// selectable reports whether u can be selected: not a file shown muted in a
+// folder dialog.
+func (f *fileDialog) selectable(u fyne.URI) bool {
+	return !f.fileList.entry(u).inert
 }
 
 func (f *fileDialog) SelectMultiple(ids []int) {
@@ -621,7 +661,9 @@ func (f *fileDialog) SelectMultiple(ids []int) {
 			continue
 		}
 		uri := f.fileList.filtered[id]
-		f.selected[uri.String()] = uri
+		if f.selectable(uri) {
+			f.selected[uri.String()] = uri
+		}
 	}
 	if n := len(ids); n > 0 && ids[n-1] >= 0 && ids[n-1] < len(f.fileList.filtered) {
 		f.anchorKey = f.fileList.filtered[ids[n-1]].String()
@@ -651,6 +693,9 @@ func (f *fileDialog) ToggleSelection(id int) {
 		return
 	}
 	uri := f.fileList.filtered[id]
+	if !f.selectable(uri) {
+		return
+	}
 	if f.IsSelected(uri) {
 		delete(f.selected, uri.String())
 	} else {
@@ -685,8 +730,9 @@ func (f *fileDialog) ExtendSelection(id int) {
 
 	f.selected = make(map[string]fyne.URI)
 	for i := start; i <= end; i++ {
-		u := f.fileList.filtered[i]
-		f.selected[u.String()] = u
+		if u := f.fileList.filtered[i]; f.selectable(u) {
+			f.selected[u.String()] = u
+		}
 	}
 
 	f.selectionChanged()
@@ -754,6 +800,7 @@ func (f *fileDialog) CopyPath(uri fyne.URI) {
 // call from there.
 func (f *fileDialog) SetFilter(filter storage.FileFilter) {
 	f.extensionFilter = filter
+	f.filterGen++
 	f.filterDisabled = false
 	f.syncFilterChip()
 	if f.footerRow != nil {
@@ -1225,6 +1272,13 @@ func (f *fileDialog) handleConfirmTapped() {
 			return
 		}
 	}
+	f.openFiles(sel)
+}
+
+// openFiles hands the files among sel to the callback and closes the
+// dialog. Folders and packages are left out; if a file cannot be opened the
+// dialog stays and explains why.
+func (f *fileDialog) openFiles(sel []fyne.URI) {
 	readers := make([]fyne.URIReadCloser, 0, len(sel))
 	var pkg *fileEntry
 	for _, u := range sel {
@@ -1278,7 +1332,13 @@ func (f *fileDialog) handleSaveTapped() {
 		f.navigateToEntry(e)
 		return
 	}
-	if c := f.checkSaveName(f.saveName.Text); c.empty || c.err != nil {
+	shown := f.shownSaveCheck
+	if c := f.checkSaveName(f.saveName.Text); c.empty || c.err != nil ||
+		c.folder != shown.folder || c.replaces != shown.replaces {
+		// Checked afresh on disk, and not what the footer said (it may
+		// show an older answer, from a folder watch reload): show the
+		// answer, and let the user press again knowing what it does.
+		f.updateFooter()
 		return
 	}
 
@@ -1292,6 +1352,12 @@ func (f *fileDialog) handleSaveTapped() {
 			f.openTypedFolder(l)
 			return
 		}
+	}
+	if shown.folder && f.listedFolderGone(shown.base) {
+		// The button said Open, but the folder has gone: never create a
+		// file in its place. The reload shows what is there now.
+		f.reload()
+		return
 	}
 
 	exists, err := fsExists(target)
@@ -1317,11 +1383,27 @@ func (f *fileDialog) handleSaveTapped() {
 	f.createSaveWriter(target)
 }
 
+// listedFolderGone reports whether the listed folder that name matched no
+// longer exists. A folder that is still there but was matched ignoring case
+// (a case-sensitive volume on macOS) is not gone: the name is a new file.
+func (f *fileDialog) listedFolderGone(name string) bool {
+	e := f.listedEntry(name)
+	if e == nil || !e.isDir {
+		return false
+	}
+	ok, err := fsExists(e.uri)
+	return err == nil && !ok
+}
+
 // openTypedFolder enters the folder typed in the name field and puts the
-// last file name back, ready to save there.
+// last file name back, ready to save there. Only its name comes back: a
+// folder typed with it ("drafts/report.txt") was relative to the folder
+// just left.
 func (f *fileDialog) openTypedFolder(dir fyne.ListableURI) {
-	f.navigateTo(dir, loadRequest{})
-	f.saveName.SetText(f.lastSaveName)
+	f.navigateTo(dir, loadRequest{onCommitted: f.revealSaveName})
+	_, base := splitTypedName(unquotePath(f.lastSaveName), runtime.GOOS)
+	// Trimmed, as Save would read it: the field shows the name it saves.
+	f.saveName.SetText(strings.TrimSpace(base))
 	f.focusSaveName()
 }
 
@@ -1388,6 +1470,9 @@ const replaceDialogWidth float32 = 440
 // selectionChanged updates everything that follows the selection: the save
 // name, the footer and the views' selection highlight.
 func (f *fileDialog) selectionChanged() {
+	// The user chose this selection: typing must not take it away again,
+	// nor a reveal still waiting for a listing.
+	f.revealedSaveKey, f.saveNameEdited = "", false
 	f.updateSaveNameFromSelection()
 	f.updateFooter()
 	f.fileList.refreshSelection()
@@ -1419,20 +1504,53 @@ func (f *fileDialog) updateSaveNameFromSelection() {
 	selectStem(&f.saveName.Entry)
 }
 
+// reconcileSaveName brings the selection back in line with the typed name
+// after a reload: a file revealed for an older name is let go, and the file
+// the name would replace is revealed, but never in place of a selection the
+// user made.
+func (f *fileDialog) reconcileSaveName() {
+	if len(f.selected) == 0 || f.revealedSaveKey != "" || f.saveNameEdited {
+		f.revealSaveName()
+	}
+}
+
 // revealSaveName selects and scrolls to the file the save name would
 // replace, if it is in the folder, so the overwrite is visible before Save
-// (as GTK does). The name itself is left as typed.
+// (as GTK does). It follows the name as it is typed: a file it selected is
+// deselected again once the name no longer matches. The name itself is left
+// as typed.
 func (f *fileDialog) revealSaveName() {
-	if f.saveName == nil {
+	if f.saveName == nil || f.fileList == nil {
 		return
 	}
-	name := strings.TrimSpace(f.saveName.Text)
-	if name == "" || strings.ContainsAny(name, `/\`) {
+	if f.pendingDir != nil {
+		// The listing shown is about to be replaced: reveal once it is.
+		f.saveNameEdited = true
 		return
 	}
-	if e := f.listedEntry(name); e != nil && !e.isDir {
-		f.revealChild(e.key) // only if the search shows it
-		f.updateFooter()
+	f.saveNameEdited = false
+	revealed := f.revealedSaveKey
+	f.revealedSaveKey = ""
+	name := unquotePath(f.saveName.Text)
+	if name != "" && !strings.ContainsAny(name, `/\`) {
+		if e := f.listedEntry(name); e != nil && !e.isDir {
+			if _, ok := f.selected[e.key]; ok && len(f.selected) == 1 {
+				if revealed == e.key {
+					f.revealedSaveKey = e.key
+				}
+				return // already selected, perhaps by the user
+			}
+			f.revealChild(e.key) // only if the search shows it
+			if _, ok := f.selected[e.key]; ok {
+				f.revealedSaveKey = e.key
+				f.updateFooter()
+				return
+			}
+			// Hidden by the search: let go of a file revealed earlier.
+		}
+	}
+	if _, ok := f.selected[revealed]; ok && len(f.selected) == 1 {
+		f.clearSelection()
 	}
 }
 

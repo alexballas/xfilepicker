@@ -33,8 +33,13 @@ func TestListing_TreatsPackagesAsItems(t *testing.T) {
 		}
 	}
 	snap, err := listDirectory(storage.NewFileURI(root), listOptions{foldersOnly: true})
-	if err != nil || len(snap.entries) != 1 || snap.entries[0].name != "plain" {
-		t.Fatalf("folder mode hides packages, got %v %v", snap.entries, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range snap.entries {
+		if want := e.name == "Tool.app"; e.inert != want {
+			t.Errorf("folder mode: %s inert %v, want %v (a package is not a folder to choose)", e.name, e.inert, want)
+		}
 	}
 }
 

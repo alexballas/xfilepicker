@@ -53,6 +53,9 @@ type loadRequest struct {
 	// fallback is opened instead, quietly, if this folder cannot be (the
 	// remembered folder of a dialog that has gone; see Show).
 	fallback fyne.URI
+	// auto marks a reload the folder watch started (see folder_watch.go):
+	// it is dropped rather than disturb something the user began meanwhile.
+	auto bool
 }
 
 // loadDir lists dir off the UI thread and shows the result. Navigation is
@@ -81,7 +84,10 @@ func (f *fileDialog) loadDir(dir fyne.URI, req loadRequest) {
 		filter:      f.activeFilter(),
 	}
 
-	f.startLoadingIndicator(gen)
+	if !req.auto {
+		// A watch reload keeps the listing on screen: no "Loading…".
+		f.startLoadingIndicator(gen)
+	}
 	startAsync(func() {
 		snap, err := listDirectory(dir, opts)
 		fyne.Do(func() { f.finishLoad(gen, dir, req, snap, err) })
@@ -129,6 +135,9 @@ func (f *fileDialog) finishLoad(gen uint64, dir fyne.URI, req loadRequest, snap 
 	f.pendingDir, f.pendingReq = nil, loadRequest{}
 	f.stopLoadingIndicator()
 	if err != nil {
+		if req.auto {
+			return // a watch reload that failed leaves the listing as it is
+		}
 		f.failLoad(dir, req, snap, err)
 		return
 	}
@@ -137,6 +146,21 @@ func (f *fileDialog) finishLoad(gen uint64, dir fyne.URI, req loadRequest, snap 
 
 // commitLoad makes snap the current folder.
 func (f *fileDialog) commitLoad(snap dirSnapshot, req loadRequest) {
+	if req.kind == loadReload && f.dir != nil && storage.EqualURI(f.dir, snap.dir) {
+		if req.auto && f.busy() {
+			// The user started something while the folder was read: keep
+			// the listing. Its old modification time makes the next check
+			// try again.
+			return
+		}
+		// What the user selected or scrolled to while the folder was
+		// being read, not what it was when the reload started.
+		req.preserve = f.captureViewState()
+	}
+	if req.auto {
+		f.watchCommit = true
+		defer func() { f.watchCommit = false }()
+	}
 	// Thumbnails still queued for the old listing are no longer wanted; the
 	// new cells request their own. Only this dialog's requests are dropped:
 	// the manager is shared with the host app and other dialogs.
@@ -147,7 +171,10 @@ func (f *fileDialog) commitLoad(snap dirSnapshot, req loadRequest) {
 	f.searchBackspaced = false
 	f.lastLoadErr = nil
 	f.retryLoad = nil
-	f.hideBanner()
+	if !req.auto {
+		// A watch reload leaves a message the user has not read yet.
+		f.hideBanner()
+	}
 	f.showLocation(snap, req)
 	f.recordHistory(req)
 
@@ -156,6 +183,10 @@ func (f *fileDialog) commitLoad(snap dirSnapshot, req loadRequest) {
 	}
 	if req.revealChild != "" {
 		f.revealChild(req.revealChild)
+	}
+	if f.isSaveMode() && (req.kind == loadReload || f.saveNameEdited) {
+		// The name may have changed, or its file appeared, meanwhile.
+		f.reconcileSaveName()
 	}
 	f.updateFooter()
 	f.updateContentState()
@@ -249,16 +280,24 @@ func (f *fileDialog) reload() {
 // reloadRevealing reloads and then selects and scrolls to the item whose URI
 // string is child.
 func (f *fileDialog) reloadRevealing(child string) {
-	if f.pendingDir != nil {
+	f.reloadWith(loadRequest{kind: loadReload, revealChild: child})
+}
+
+// reloadWith reloads the current folder for req (a loadReload), keeping the
+// view state.
+func (f *fileDialog) reloadWith(req loadRequest) {
+	if f.pendingDir != nil && !f.pendingReq.auto {
 		// A navigation is still listing: re-run it with the new options
 		// rather than re-listing (and staying in) the folder it is leaving.
 		f.loadDir(f.pendingDir, f.pendingReq)
 		return
 	}
+	// A watch reload in flight is superseded by this one.
 	if f.dir == nil {
 		return
 	}
-	f.loadDir(f.dir, loadRequest{kind: loadReload, preserve: f.captureViewState(), revealChild: child})
+	req.preserve = f.captureViewState()
+	f.loadDir(f.dir, req)
 }
 
 func (f *fileDialog) captureViewState() *viewState {
@@ -288,12 +327,14 @@ func (f *fileDialog) restoreViewState(vs *viewState) {
 	for _, u := range fl.filtered {
 		visible[u.String()] = u
 	}
+	// A selected folder may have been replaced by a file of the same name,
+	// which a folder dialog shows inert.
 	for _, key := range vs.selected {
-		if u, ok := visible[key]; ok {
+		if u, ok := visible[key]; ok && f.selectable(u) {
 			f.selected[key] = u
 		}
 	}
-	if _, ok := visible[vs.anchor]; ok {
+	if u, ok := visible[vs.anchor]; ok && f.selectable(u) {
 		f.anchorKey = vs.anchor
 	}
 	fl.refreshSelection()
@@ -316,8 +357,10 @@ func (f *fileDialog) revealChild(key string) {
 	if id < 0 {
 		return
 	}
-	f.selected = map[string]fyne.URI{key: f.fileList.filtered[id]}
-	f.anchorKey = key
+	if u := f.fileList.filtered[id]; f.selectable(u) {
+		f.selected = map[string]fyne.URI{key: u}
+		f.anchorKey = key
+	}
 	f.fileList.setKeyboardHighlight(id) // also repaints the selection
 }
 
@@ -420,16 +463,6 @@ func (f *fileDialog) contentStateSpec() contentStateSpec {
 		newFolder = contentStateSpec{action: lang.L("New Folder"), onAction: f.showNewFolderDialog}
 	}
 	switch {
-	case f.isFolderMode() && snap.total > snap.hiddenCount:
-		// Everything visible here is a file, which folder mode never shows.
-		return contentStateSpec{
-			kind:     stateNoFolders,
-			icon:     theme.FolderOpenIcon(),
-			title:    lang.L("No folders here"),
-			caption:  lang.L("Only folders can be chosen"),
-			action:   newFolder.action,
-			onAction: newFolder.onAction,
-		}
 	case snap.filteredOut > 0:
 		return contentStateSpec{
 			kind:  stateFilteredOut,

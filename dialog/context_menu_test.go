@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -122,7 +123,7 @@ func TestItemMenu_ActsOnTheSelectionItBelongsTo(t *testing.T) {
 		t.Fatalf("group menu = %s", got)
 	}
 	runMenuItem(t, menu, "Copy 3 Names")
-	if got := fyne.CurrentApp().Clipboard().Content(); got != "01.txt\n02.txt\n03.txt" {
+	if got := fyne.CurrentApp().Clipboard().Content(); got != strings.Join([]string{"01.txt", "02.txt", "03.txt"}, lineBreak(runtime.GOOS)) {
 		t.Fatalf("names copied = %q", got)
 	}
 	runMenuItem(t, menu, "Deselect")

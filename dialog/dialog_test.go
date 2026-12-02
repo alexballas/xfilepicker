@@ -107,36 +107,6 @@ func TestFileDialogResizeBeforeShow(t *testing.T) {
 	}
 }
 
-func TestFolderDialog_RefreshDirOnlyShowsDirectories(t *testing.T) {
-	a := test.NewApp()
-	defer a.Quit()
-
-	w := a.NewWindow("Test")
-	root := t.TempDir()
-	dirChild := filepath.Join(root, "child")
-	if err := os.MkdirAll(dirChild, 0o755); err != nil {
-		t.Fatalf("mkdir failed: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatalf("write failed: %v", err)
-	}
-
-	d := NewFolderOpen(func(_ fyne.ListableURI, _ error) {}, w).(*fileDialog)
-	d.fileList = newFileList(d)
-	lister, err := storage.ListerForURI(storage.NewFileURI(root))
-	if err != nil {
-		t.Fatalf("lister failed: %v", err)
-	}
-
-	d.refreshDir(lister)
-	if len(d.fileList.filtered) != 1 {
-		t.Fatalf("expected exactly 1 visible item in folder mode, got %d", len(d.fileList.filtered))
-	}
-	if got := nativePath(d.fileList.filtered[0]); got != dirChild {
-		t.Fatalf("expected only directory %q, got %q", dirChild, got)
-	}
-}
-
 func TestFolderDialog_OpenUsesSelectionOrCurrentDirectory(t *testing.T) {
 	a := test.NewApp()
 	defer a.Quit()

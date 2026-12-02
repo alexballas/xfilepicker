@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/alexballas/refyne/v2"
@@ -22,6 +23,26 @@ func expandUserPath(s string) string {
 	return s
 }
 
+// unquotePath trims s and drops one pair of double quotes around it, as
+// Explorer's Copy as path and many terminals add ("C:\My Videos"). A double
+// quote cannot be part of a Windows name; elsewhere it can, so a quoted
+// relative name ("\"draft\"") is kept as typed there.
+func unquotePath(s string) string {
+	return unquotePathFor(s, runtime.GOOS)
+}
+
+func unquotePathFor(s, goos string) string {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return s
+	}
+	inner := s[1 : len(s)-1] // quoted spaces are meant
+	if goos == "windows" || strings.HasPrefix(inner, "/") || strings.HasPrefix(inner, "~") {
+		return inner
+	}
+	return s
+}
+
 // resolveTypedPath turns what the user typed (in the location entry or the
 // save name field) into a URI. Local paths may be absolute, relative to base
 // or start with "~"; ".." is resolved. On Windows a bare drive ("D:") means
@@ -30,7 +51,7 @@ func expandUserPath(s string) string {
 // parsed as a URI. Other schemes resolve relative paths with storage.Child
 // and storage.Parent and reject absolute ones.
 func resolveTypedPath(base fyne.URI, s string) (fyne.URI, error) {
-	s = strings.TrimSpace(s)
+	s = unquotePath(s)
 	if s == "" {
 		return nil, errors.New("empty path")
 	}

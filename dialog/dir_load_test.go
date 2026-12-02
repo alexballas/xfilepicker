@@ -229,14 +229,6 @@ func TestContentState_Variants(t *testing.T) {
 		}
 	})
 
-	t.Run("folder mode without folders", func(t *testing.T) {
-		d := NewFolderOpen(func(fyne.ListableURI, error) {}, w).(*fileDialog)
-		showDialogAt(t, d, makeTree(t, "a.txt"))
-		if d.contentState.kind != stateNoFolders || !d.contentState.button.Visible() {
-			t.Fatalf("got kind %d, New Folder visible=%v", d.contentState.kind, d.contentState.button.Visible())
-		}
-	})
-
 	t.Run("no results and Clear Search", func(t *testing.T) {
 		d := NewFileOpen(closeReaders, w, true).(*fileDialog)
 		showDialogAt(t, d, makeTree(t, "a.txt", "b.txt"))
@@ -565,5 +557,69 @@ func TestContentStateButton_KeepsTheKeyboard(t *testing.T) {
 	d.banner.dismiss.TypedKey(&fyne.KeyEvent{Name: fyne.KeyEscape})
 	if d.shown {
 		t.Fatal("Escape on a focused button should close the dialog")
+	}
+}
+
+// A folder dialog shows a folder's files muted, so the right folder can be
+// told by its contents (ffmpeg.exe beside the folders), but a file is never
+// selected, and double-clicking one must not choose the folder shown.
+func TestFolderDialog_FilesAreShownButInert(t *testing.T) {
+	w := newTestWindow(t)
+	root := makeTree(t, "ffmpeg.exe", "sub/")
+
+	callbacks := 0
+	d := NewFolderOpen(func(fyne.ListableURI, error) { callbacks++ }, w).(*fileDialog)
+	showDialogAt(t, d, root)
+
+	id := indexOfName(d, "ffmpeg.exe")
+	if id < 0 || d.contentState.Visible() {
+		t.Fatalf("the file should be listed, got %v (content state visible %v)", filteredNames(d), d.contentState.Visible())
+	}
+	d.Select(id)
+	d.ToggleSelection(id)
+	if len(d.selected) != 0 {
+		t.Fatalf("a file was selected in a folder dialog: %v", d.selected)
+	}
+
+	item := newFileItem(d, d.fileList.getZoom)
+	item.lookup = d.fileList.entry
+	item.clicks = d.fileList.clicks
+	item.id = id
+	item.setURI(d.fileList.filtered[id], ListView)
+	click := &desktop.MouseEvent{Button: desktop.MouseButtonPrimary}
+	item.MouseUp(click)
+	item.MouseUp(click)
+	if callbacks != 0 || item.look != lookUnusable {
+		t.Fatalf("double-clicking a file chose the folder (callbacks %d) or it is not muted (look %d)", callbacks, item.look)
+	}
+
+	d.Select(indexOfName(d, "sub"))
+	if len(d.selected) != 1 {
+		t.Fatal("folders stay selectable")
+	}
+	// Moving onto a file leaves the folder: Enter must not open it.
+	d.Select(id)
+	if len(d.selected) != 0 {
+		t.Fatalf("selecting a file keeps the folder it left selected: %v", d.selected)
+	}
+	// Nothing selected and the cursor on a file: the arrow must move on,
+	// not be swallowed trying to select the file.
+	d.fileList.keyboardFocus = id
+	if d.fileList.selectCursorIfNothingSelected() {
+		t.Fatal("an arrow key on a muted file was swallowed")
+	}
+}
+
+// A muted file is not a second search match: Return still enters the only
+// folder that matches.
+func TestFolderDialog_SearchReturnIgnoresMutedFiles(t *testing.T) {
+	w := newTestWindow(t)
+	root := makeTree(t, "Reports/", "Reports.pdf")
+	d := NewFolderOpen(func(fyne.ListableURI, error) {}, w).(*fileDialog)
+	showDialogAt(t, d, root)
+	d.searchEntry.SetText("Reports")
+	d.submitSearch(d.searchEntry.Text)
+	if nativePath(d.dir) != filepath.Join(root, "Reports") {
+		t.Fatalf("Return should enter Reports, at %s", d.dir.Path())
 	}
 }

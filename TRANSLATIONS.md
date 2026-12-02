@@ -24,6 +24,8 @@ These are specifically used by the xfilepicker extension.
 - `Unavailable`: Tooltip hint of a sidebar location that does not answer (a network mount that hangs); the row is shown muted.
 - `Enclosing Folders`: Tooltip of the "…" crumb that lists the folders the path bar has no room for.
 - `No such file or folder`: Error shown under the location entry when the typed path does not exist.
+- `Not a regular file`: Error shown under the location entry when the typed path is a FIFO, device or other special file.
+- `“%s” is not a file type this dialog opens`: Error shown under the location entry when the typed file is hidden by the file type filter; `%s` is its name.
 - `Search`: Tooltip of the search button in narrow dialogs, and the search box placeholder when the folder name does not fit.
 - `Search in “%s”`: Search box placeholder; `%s` is the current folder's name.
 - `Sort`: Tooltip of the sort button.
@@ -38,8 +40,6 @@ These are specifically used by the xfilepicker extension.
 - `New Folder…`: Item in the ⋮ menu (open mode) and in the context menu of the empty space beside the items; save and folder modes also have a toolbar button with the `New Folder` tooltip.
 - `Loading…`: Shown over the listing while a slow folder is being read.
 - `This folder is empty`: Title of the empty-folder state.
-- `No folders here`: Title shown when choosing a folder in a folder that only contains files.
-- `Only folders can be chosen`: Caption under "No folders here".
 - `Only hidden items here`: Title shown when a folder only contains hidden items.
 - `No matching files`: Title shown when the file type filter hides every file.
 - `1 file hidden by the file type filter`: Caption under "No matching files" (one file).

@@ -4,10 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/widget"
 )
@@ -291,5 +292,92 @@ func TestSave_ReplaceDialogKeyboard(t *testing.T) {
 	replace.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
 	if len(*saved) != 1 || d.shown {
 		t.Fatalf("Replace should save and close, saved %v", *saved)
+	}
+}
+
+// Entering a folder typed after a path ("tree/readonly.mp4", then "tree")
+// brought the whole path back, now wrong inside tree.
+func TestSave_TypedFolderAfterAPathKeepsOnlyTheName(t *testing.T) {
+	d, root, saved := saveDialog(t, "report.txt", "tree/readonly.mp4")
+	d.saveName.SetText("tree/readonly.mp4")
+	d.saveName.SetText("tree")
+	d.saveName.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	if nativePath(d.dir) != filepath.Join(root, "tree") || len(*saved) != 0 {
+		t.Fatalf("the folder opens, at %s saved %v", d.dir.Path(), *saved)
+	}
+	if d.saveName.Text != "readonly.mp4" || d.open.Disabled() {
+		t.Fatalf("only the name comes back, got %q (Save disabled %v)", d.saveName.Text, d.open.Disabled())
+	}
+	if sel := d.selectionInOrder(); len(sel) != 1 || sel[0].Name() != "readonly.mp4" {
+		t.Fatalf("the file it would replace is selected, got %v", sel)
+	}
+}
+
+// The file a typed name would replace is selected while typing, and
+// deselected when the name moves on; a file the user picked stays picked.
+func TestSave_TypingFollowsTheFileItWouldReplace(t *testing.T) {
+	d, _, _ := saveDialog(t, "new.txt", "a.txt", "notes.txt")
+	selected := func() []string {
+		var names []string
+		for _, u := range d.selectionInOrder() {
+			names = append(names, u.Name())
+		}
+		return names
+	}
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"notes", nil},
+		{"notes.txt", []string{"notes.txt"}},
+		{"notes.txt2", nil},
+		{"a.txt", []string{"a.txt"}},
+		{"", nil},
+	} {
+		d.saveName.SetText(tc.text)
+		if got := selected(); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: selected %v, want %v", tc.text, got, tc.want)
+		}
+	}
+
+	selectNamed(t, d, "a.txt")
+	d.saveName.SetText("other.txt")
+	if got := selected(); !slices.Equal(got, []string{"a.txt"}) {
+		t.Fatalf("a selection the user made stays, got %v", got)
+	}
+
+	// Revealed by typing, then clicked: now the user's choice.
+	d.saveName.SetText("notes.txt")
+	selectNamed(t, d, "notes.txt")
+	d.saveName.SetText("notes.tx")
+	if got := selected(); !slices.Equal(got, []string{"notes.txt"}) {
+		t.Fatalf("a revealed file the user then clicked stays, got %v", got)
+	}
+}
+
+// A name whose file the search hides lets go of the file revealed for the
+// previous name, and an edit made while F5 is listing is revealed after it.
+func TestSave_RevealFollowsSearchAndReloads(t *testing.T) {
+	d, _, _ := saveDialog(t, "new.txt", "alpha.txt", "beta.txt")
+	d.searchEntry.SetText("alpha")
+	d.saveName.SetText("alpha.txt")
+	d.saveName.SetText("beta.txt")
+	if sel := d.selectionInOrder(); len(sel) != 0 {
+		t.Fatalf("alpha.txt should be let go, selected %v", sel)
+	}
+	d.searchEntry.SetText("")
+
+	selectNamed(t, d, "alpha.txt")
+	var pending []func()
+	origStart := startAsync
+	startAsync = func(fn func()) { pending = append(pending, fn) }
+	t.Cleanup(func() { startAsync = origStart })
+	d.reload()
+	d.saveName.SetText("beta.txt")
+	for _, fn := range pending {
+		fn()
+	}
+	if sel := d.selectionInOrder(); len(sel) != 1 || sel[0].Name() != "beta.txt" {
+		t.Fatalf("the name typed during the reload should be revealed, got %v", sel)
 	}
 }

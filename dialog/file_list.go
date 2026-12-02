@@ -505,6 +505,9 @@ func (f *fileList) selectCursorIfNothingSelected() bool {
 		return false
 	}
 	id := clampIndex(f.keyboardFocus, len(f.filtered))
+	if !f.dialog.selectable(f.filtered[id]) {
+		return false // a muted file: just move on from it
+	}
 	f.keyboardFocus = id
 	f.setFocusVisible(true)
 	f.picker.Select(id)

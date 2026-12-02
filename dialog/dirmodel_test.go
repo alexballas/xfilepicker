@@ -82,8 +82,8 @@ func TestListDirectory_ClassifiesEntries(t *testing.T) {
 
 	snap, _ = listDirectory(listerFor(t, root), listOptions{foldersOnly: true})
 	for _, e := range snap.entries {
-		if !e.isDir {
-			t.Fatalf("folder mode listed a file: %s", e.name)
+		if e.inert == e.isDir {
+			t.Fatalf("folder mode lists files muted and folders usable: %s dir=%v inert=%v", e.name, e.isDir, e.inert)
 		}
 	}
 	if snap.filteredOut != 0 {

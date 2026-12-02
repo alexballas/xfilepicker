@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -479,7 +480,7 @@ func TestCopyShortcut_CopiesNativePaths(t *testing.T) {
 	}
 	d.SelectMultiple([]int{3, 1})
 	view(d).TypedShortcut(&fyne.ShortcutCopy{Clipboard: clip})
-	want = filepath.Join(d.dir.Path(), "01.txt") + "\n" + filepath.Join(d.dir.Path(), "03.txt")
+	want = filepath.Join(d.dir.Path(), "01.txt") + lineBreak(runtime.GOOS) + filepath.Join(d.dir.Path(), "03.txt")
 	if clip.Content() != filepath.FromSlash(want) {
 		t.Fatalf("Ctrl+C copies the selection in display order, got %q", clip.Content())
 	}

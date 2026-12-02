@@ -40,6 +40,11 @@ type fileEntry struct {
 	brokenLink bool // a symlink whose target is missing; treated as a file
 	hidden     bool
 
+	// inert marks a file listed by a folder dialog: shown, so the user can
+	// tell the right folder by what is in it, but drawn muted and never
+	// selected or opened.
+	inert bool
+
 	// unreadable is set on the UI thread when opening this folder failed, so
 	// the item can be drawn as inaccessible.
 	unreadable bool
@@ -68,6 +73,10 @@ type dirSnapshot struct {
 	total       int // everything in the folder
 	hiddenCount int // hidden entries left out because showHidden is off
 	filteredOut int // files left out by the file type filter
+	// modTime is the local folder's modification time before it was read
+	// (zero otherwise); a later one means entries changed (see
+	// folder_watch.go).
+	modTime time.Time
 }
 
 // listDirectory reads dir and classifies its children according to opts. It
@@ -82,6 +91,7 @@ func listDirectory(dir fyne.URI, opts listOptions) (snap dirSnapshot, err error)
 	}
 
 	var all []*fileEntry
+	snap.modTime = folderModTime(dir)
 	if dir.Scheme() == "file" {
 		// Reading first gives a precise error (permission, missing, not a
 		// folder) that storage.ListerForURI would flatten.
@@ -109,7 +119,10 @@ func listDirectory(dir fyne.URI, opts listOptions) (snap dirSnapshot, err error)
 		case e.isDir:
 			snap.entries = append(snap.entries, e)
 		case opts.foldersOnly:
-			// Folder mode never shows files; they are not "filtered out".
+			// Folder mode shows files muted, for context; they are not
+			// "filtered out".
+			e.inert = true
+			snap.entries = append(snap.entries, e)
 		case opts.filter != nil && !opts.filter.Matches(filterURI(e)):
 			snap.filteredOut++
 		default:
@@ -244,22 +257,28 @@ func newBareEntry(u fyne.URI, isDir bool) *fileEntry {
 }
 
 // entryFromLstat completes an entry from the child's lstat info, following a
-// symlink to describe its target.
+// link to describe its target.
 func entryFromLstat(u fyne.URI, childPath string, info fs.FileInfo) *fileEntry {
 	e := newBareEntry(u, info.IsDir())
 	e.hidden = e.hidden || hasHiddenAttribute(info)
 
-	if info.Mode()&fs.ModeSymlink != 0 {
-		e.isLink = true
+	if mayBeLink(info) {
 		target, err := os.Stat(childPath)
-		if err != nil {
-			e.brokenLink = true
+		switch {
+		case err != nil:
+			e.isLink, e.brokenLink = true, true
 			e.mimeMain = mimeMainType(u, "", nil)
 			return e
+		case info.Mode()&fs.ModeSymlink != 0 || target.IsDir() || target.Mode()&fs.ModeIrregular == 0:
+			// Followed: a symlink, or a Windows junction (mount point),
+			// whose target may itself be a cloud folder (ModeDir with
+			// ModeIrregular). A cloud file placeholder is not a link:
+			// os.Stat returns it as it is, and it stays as listed.
+			e.isLink = true
+			info = target
+			e.isDir = info.IsDir()
+			e.ext = kindExtension(e.name, e.isDir)
 		}
-		info = target
-		e.isDir = info.IsDir()
-		e.ext = kindExtension(e.name, e.isDir)
 	}
 
 	e.size, e.modTime, e.hasInfo = info.Size(), info.ModTime(), true
@@ -284,6 +303,15 @@ func entryFromLstat(u fyne.URI, childPath string, info fs.FileInfo) *fileEntry {
 	}
 	e.mimeMain = mimeMainType(u, childPath, info)
 	return e
+}
+
+// mayBeLink reports whether lstat info may describe a link to follow: a
+// symlink, or an irregular file, which is how Go (1.23 and later) reports a
+// Windows directory junction. A junction is not a folder to lstat either, so
+// without following it would be listed as an empty file.
+func mayBeLink(info fs.FileInfo) bool {
+	m := info.Mode()
+	return m&fs.ModeSymlink != 0 || m&fs.ModeIrregular != 0 && !info.IsDir()
 }
 
 // isPackageAt reports whether the folder at p is a package. A link is

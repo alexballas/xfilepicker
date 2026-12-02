@@ -587,6 +587,8 @@ func TestResolveTypedPath(t *testing.T) {
 		{".." + sep + "etc" + sep + "x", filepath.Join(top, "srv", "etc", "x")},
 		{tmp + sep, tmp},
 		{"  " + filepath.Join(tmp, "a") + "  ", filepath.Join(tmp, "a")},
+		// As Explorer's Copy as path puts it on the clipboard.
+		{`"` + filepath.Join(tmp, "a") + `"`, filepath.Join(tmp, "a")},
 		{"~", home},
 		{"~/Music", filepath.Join(home, "Music")},
 		{"cost$5.txt", filepath.Join(data, "cost$5.txt")},
@@ -972,7 +974,7 @@ func TestLocationEntry_HideDuringLoadDoesNotOpenLater(t *testing.T) {
 		}
 	}
 	pending := asyncLoads(t)
-	d.finishLocation(storage.NewFileURI(filepath.Join(root, "a", "x.txt")), locationProbe{}, false)
+	d.finishLocation(storage.NewFileURI(filepath.Join(root, "a", "x.txt")), locationProbe{}, false, d.filterGen)
 	d.Hide()
 	d.Show()
 	for _, fn := range *pending {
@@ -1089,5 +1091,54 @@ func TestHeader_WiderNeverCollapsesMoreOfThePath(t *testing.T) {
 	}
 	if prevHidden != 0 || !h.title.Visible() || !h.search.Visible() {
 		t.Fatalf("a wide dialog shows the whole path, the title and the search box: hidden %d title %v search %v nat %v", prevHidden, h.title.Visible(), h.search.Visible(), h.path.naturalWidth())
+	}
+}
+
+// A typed path to a file the type filter does not show used to open its
+// folder and silently do nothing; a typed hidden file is wanted and opens.
+func TestLocationEntry_FilteredAndHiddenFiles(t *testing.T) {
+	d, root := openTreeDialog(t, openDialogModeFile, "clip.png", "notes.txt", ".secret.png")
+	d.showHidden = false
+	d.SetFilter(storage.NewExtensionFileFilter([]string{".png"}))
+	var got []string
+	d.callback = func(rs []fyne.URIReadCloser, err error) {
+		for _, r := range rs {
+			got = append(got, r.URI().Name())
+			_ = r.Close()
+		}
+	}
+
+	d.showLocationEntry("")
+	d.submitLocation(filepath.Join(root, "notes.txt"))
+	if len(got) != 0 || !d.header.locationActive || !d.tips.callout.visible() ||
+		d.tips.callout.text.Text != "“notes.txt” is not a file type this dialog opens" {
+		t.Fatalf("a filtered file is explained, not opened: opened %v, callout %q", got, d.tips.callout.text.Text)
+	}
+
+	d.submitLocation(filepath.Join(root, ".secret.png"))
+	if len(got) != 1 || got[0] != ".secret.png" {
+		t.Fatalf("a typed hidden file opens, got %v", got)
+	}
+}
+
+func TestUnquotePath(t *testing.T) {
+	tt := []struct {
+		in, goos, want string
+	}{
+		{`"C:\Users\al\My Videos"`, "windows", `C:\Users\al\My Videos`},
+		{` "tree" `, "windows", "tree"},
+		{`"/home/al/My Videos"`, "linux", "/home/al/My Videos"},
+		{`"~/Music"`, "darwin", "~/Music"},
+		// '"' is a legal name character outside Windows.
+		{`"draft"`, "linux", `"draft"`},
+		{`"`, "windows", `"`},
+		{`a"b"`, "windows", `a"b"`},
+	}
+	for _, tc := range tt {
+		t.Run(tc.goos+" "+tc.in, func(t *testing.T) {
+			if got := unquotePathFor(tc.in, tc.goos); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

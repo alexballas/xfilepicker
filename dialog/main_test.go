@@ -11,6 +11,8 @@ func TestMain(m *testing.M) {
 	// asynchronous paths replace startAsync themselves.
 	startAsync = func(fn func()) { fn() }
 	startSidebarProbe = func(fn func()) { fn() }
+	// Folder changes are checked by calling checkFolder, not on a timer.
+	folderWatchInterval = 0
 
 	// Keep the thumbnail disk cache out of the user's real cache folder
 	// (os.UserCacheDir honours XDG_CACHE_HOME on Linux and the BSDs).

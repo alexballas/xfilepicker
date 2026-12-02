@@ -24,7 +24,6 @@ const (
 	stateLoading
 	stateError
 	stateNoResults
-	stateNoFolders
 	stateFilteredOut
 	stateOnlyHidden
 	stateEmpty

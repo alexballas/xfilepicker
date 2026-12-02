@@ -250,7 +250,7 @@ func (i *fileItem) setURI(u fyne.URI, view ViewLayout) {
 		return
 	}
 
-	if view == GridView && !e.isDir {
+	if view == GridView && !e.isDir && !e.inert {
 		i.requestThumbnail(u, e)
 	}
 }
@@ -269,7 +269,7 @@ const (
 
 func (e *fileEntry) look() entryLook {
 	switch {
-	case e.unreadable || e.brokenLink:
+	case e.unreadable || e.brokenLink || e.inert:
 		return lookUnusable
 	case e.hidden:
 		return lookHidden
@@ -678,6 +678,9 @@ func (i *fileItem) activate() {
 			i.picker.SetLocation(l)
 		}
 		return
+	}
+	if e.inert {
+		return // a file in a folder dialog: nothing to open
 	}
 	i.picker.Select(i.id)
 	i.picker.OpenSelection()

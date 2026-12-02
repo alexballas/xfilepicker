@@ -52,7 +52,7 @@ func (f *fileDialog) showNewFolderDialog() {
 		if create.Disabled() {
 			return
 		}
-		name := strings.TrimSpace(entry.Text)
+		name := newFolderName(entry.Text, runtime.GOOS)
 		u, err := f.createFolder(name)
 		if err != nil {
 			if errors.Is(err, fs.ErrExist) {
@@ -160,12 +160,24 @@ func (f *fileDialog) refocusOverlay() bool {
 	return true
 }
 
+// newFolderName is the folder name typed as text. Leading spaces are
+// dropped, as file managers do. Trailing ones are too, except on Windows,
+// where a name cannot end with a space: there it is reported, like a
+// trailing dot, rather than silently creating another name than typed.
+func newFolderName(text, goos string) string {
+	name := strings.TrimLeft(text, " \t")
+	if goos != "windows" {
+		name = strings.TrimRight(name, " \t")
+	}
+	return name
+}
+
 // checkNewFolderName says what is wrong with a new folder's name, if
 // anything; ok reports whether Create can go ahead. An empty name only
 // disables Create.
 func (f *fileDialog) checkNewFolderName(text string) (problem string, ok bool) {
-	name := strings.TrimSpace(text)
-	if name == "" {
+	name := newFolderName(text, runtime.GOOS)
+	if strings.TrimSpace(name) == "" {
 		return "", false
 	}
 	if i := strings.IndexFunc(name, func(r rune) bool { return isNameSeparator(r, runtime.GOOS) }); i >= 0 {

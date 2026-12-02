@@ -59,6 +59,7 @@ func (f *fileDialog) makeFooter() *fyne.Container {
 			if looksLikeFileName(text) {
 				f.lastSaveName = text
 			}
+			f.revealSaveName()
 			f.updateFooter()
 		}
 		f.saveName.OnSubmitted = func(string) { f.confirm() }
@@ -247,6 +248,7 @@ func (f *fileDialog) saveFooterState() footerState {
 		return s
 	}
 	c := f.checkSaveName(f.saveName.Text)
+	f.shownSaveCheck = c
 	s.enabled = !c.empty && c.err == nil
 	switch {
 	case f.saveErr != "":
@@ -337,7 +339,7 @@ func (f *fileDialog) activeFilter() storage.FileFilter {
 }
 
 // syncFilterChip shows the chip while a filter is set (never in a folder
-// dialog, which lists folders only) and names what it shows.
+// dialog, where files are only shown, muted) and names what it shows.
 func (f *fileDialog) syncFilterChip() {
 	if f.filterChip == nil {
 		return
@@ -373,6 +375,7 @@ func (f *fileDialog) setFilterDisabled(off bool) {
 		return
 	}
 	f.filterDisabled = off
+	f.filterGen++
 	f.syncFilterChip()
 	f.reload()
 }
@@ -456,6 +459,26 @@ func labelWidth(l *widget.Label) float32 {
 	return float32(math.Ceil(float64(text))) + 1 + 2*theme.InnerPadding()
 }
 
+// fitStatusDetails shortens details ("33 items · 7 filtered · 2 hidden") to
+// width: whole trailing parts go first, then the last part left is cut with
+// an ellipsis.
+func fitStatusDetails(details string, width float32, measure func(string) float32) string {
+	if details == "" || measure(details) <= width {
+		return details
+	}
+	parts := strings.Split(details, " · ")
+	for len(parts) > 1 {
+		parts = parts[:len(parts)-1]
+		if t := strings.Join(parts, " · "); measure(t) <= width {
+			return t
+		}
+	}
+	if measure(ellipsis) > width {
+		return ""
+	}
+	return strings.TrimRight(fitPrefixByWidth(parts[0], width-measure(ellipsis), measure), " ") + ellipsis
+}
+
 // statusBar is the footer's summary line: an optional icon, the primary
 // text (a name, or a count of selected items), shortened with an ellipsis
 // when space is short, and muted details after it.
@@ -465,6 +488,9 @@ type statusBar struct {
 	icon      *widget.Icon
 	primary   *widget.Label
 	secondary *canvas.Text
+	// details is the full secondary text; secondary shows as much of it as
+	// fits.
+	details string
 }
 
 func newStatusBar(primary *widget.Label) *statusBar {
@@ -484,7 +510,7 @@ func (s *statusBar) set(iconFor func() fyne.Resource, primary, secondary string)
 	if s.primary.Text != primary {
 		s.primary.SetText(primary)
 	}
-	s.secondary.Text = secondary
+	s.details = secondary
 	s.Refresh()
 }
 
@@ -507,13 +533,26 @@ func (r *statusBarRenderer) Layout(size fyne.Size) {
 		x += is + theme.Padding()
 	}
 
-	secSize := s.secondary.MinSize()
+	// The details yield to the primary text down to a third of the bar, then
+	// drop their last parts ("· 2 hidden") and are shortened, so they never
+	// run into the buttons beside the bar.
 	gap := float32(0)
+	if s.primary.Text != "" {
+		gap = theme.Padding() * 2
+	}
+	room := size.Width - (x - inner) - gap
+	if s.primary.Text != "" {
+		room = max(room-labelWidth(s.primary)+2*inner, room/3)
+	}
+	style := s.secondary.TextStyle
+	s.secondary.Text = fitStatusDetails(s.details, max(room-inner, 0), func(t string) float32 {
+		return fyne.MeasureText(t, s.secondary.TextSize, style).Width
+	})
+	secSize := s.secondary.MinSize()
 	if s.primary.Text != "" {
 		// The label pads its text on both sides; the secondary text follows
 		// the label's natural width.
 		natural := labelWidth(s.primary)
-		gap = theme.Padding() * 2
 		w := max(0, min(natural, size.Width-(x-inner)-secSize.Width-gap+inner))
 		lh := s.primary.MinSize().Height
 		s.primary.Move(fyne.NewPos(x-inner, (size.Height-lh)/2))

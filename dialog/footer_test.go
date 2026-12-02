@@ -539,3 +539,53 @@ func TestFooter_CountsFilteredFiles(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A trailing space was trimmed silently on Windows, so the folder created
+// was not the one typed, while a trailing dot was reported.
+func TestNewFolderName(t *testing.T) {
+	tt := []struct {
+		in, goos, want string
+		invalid        bool
+	}{
+		{"  Clips  ", "linux", "Clips", false},
+		{"  Clips  ", "windows", "Clips  ", true},
+		{"   ", "windows", "", false},
+	}
+	for _, tc := range tt {
+		t.Run(tc.goos+" "+tc.in, func(t *testing.T) {
+			got := newFolderName(tc.in, tc.goos)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if invalid := got != "" && validateName(got, tc.goos) != nil; invalid != tc.invalid {
+				t.Fatalf("reported %v, want %v", invalid, tc.invalid)
+			}
+		})
+	}
+}
+
+// In a narrow dialog (go2tv's window) the item count ran into the filter
+// chip; it now drops trailing parts, then shortens.
+func TestFitStatusDetails(t *testing.T) {
+	measure := func(s string) float32 { return float32(len([]rune(s))) }
+	const details = "33 items · 7 filtered · 2 hidden"
+	tt := []struct {
+		width float32
+		want  string
+	}{
+		{100, details},
+		{22, "33 items · 7 filtered"},
+		{10, "33 items"},
+		{6, "33 it…"},
+		{0, ""},
+	}
+	for _, tc := range tt {
+		got := fitStatusDetails(details, tc.width, measure)
+		if got != tc.want {
+			t.Errorf("width %v: got %q, want %q", tc.width, got, tc.want)
+		}
+		if measure(got) > tc.width {
+			t.Errorf("width %v: %q does not fit", tc.width, got)
+		}
+	}
+}

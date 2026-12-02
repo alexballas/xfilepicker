@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"strings"
@@ -77,28 +78,50 @@ func (e *dialogEntry) TypedShortcut(s fyne.Shortcut) {
 // locationProbe is what submitLocation found at the typed path.
 type locationProbe struct {
 	isDir bool
-	err   error
+	// filteredOut is set for a file the file type filter does not show.
+	filteredOut bool
+	err         error
 }
 
-// probeLocation checks u off the UI thread.
-func probeLocation(u fyne.URI) locationProbe {
-	if u.Scheme() == "file" {
+// errSpecialFile is a typed path to something that is neither a file nor a
+// folder (a FIFO, a device).
+var errSpecialFile = errors.New("not a regular file")
+
+// probeLocation checks u off the UI thread; filter is the dialog's active
+// file type filter, or nil.
+func probeLocation(u fyne.URI, filter storage.FileFilter) locationProbe {
+	var p locationProbe
+	asked := u // what the filter is asked about
+	switch {
+	case u.Scheme() == "file":
 		info, err := os.Stat(osPath(u))
-		if err != nil {
+		switch {
+		case err != nil:
+			return locationProbe{err: err}
+		case info.Mode()&(fs.ModeNamedPipe|fs.ModeDevice|fs.ModeCharDevice|fs.ModeSocket) != 0:
+			// A FIFO or device: opening it could block the dialog. An
+			// irregular file (a Windows cloud placeholder) opens fine.
+			return locationProbe{err: errSpecialFile}
+		}
+		p.isDir = info.IsDir()
+		if !p.isDir && filter != nil {
+			// As the listing asks it, so a file shown is never refused
+			// (network shares answer with the type sniffed here).
+			asked = filterURI(entryFromURI(u))
+		}
+	default:
+		if ok, _ := fsCanList(u); ok {
+			return locationProbe{isDir: true}
+		}
+		if ok, err := fsExists(u); err != nil || !ok {
+			if err == nil {
+				err = fs.ErrNotExist
+			}
 			return locationProbe{err: err}
 		}
-		return locationProbe{isDir: info.IsDir()}
 	}
-	if ok, _ := fsCanList(u); ok {
-		return locationProbe{isDir: true}
-	}
-	if ok, err := fsExists(u); err != nil || !ok {
-		if err == nil {
-			err = fs.ErrNotExist
-		}
-		return locationProbe{err: err}
-	}
-	return locationProbe{}
+	p.filteredOut = !p.isDir && filter != nil && !filter.Matches(asked)
+	return p
 }
 
 // showLocationEntry turns the path bar into the location entry. prefill is
@@ -205,21 +228,35 @@ func (f *fileDialog) goToLocation(text string, confirm bool) {
 
 	f.locationGen++
 	gen := f.locationGen
+	filter, filterGen := f.activeFilter(), f.filterGen
+	if f.isSaveMode() || f.isFolderMode() {
+		filter = nil // the filter only limits what can be opened
+	}
 	finish := func(p locationProbe) {
 		if gen != f.locationGen {
 			return
 		}
-		f.finishLocation(target, p, confirm)
+		if f.filterGen != filterGen {
+			f.goToLocation(text, confirm) // the filter changed: ask again
+			return
+		}
+		f.finishLocation(target, p, confirm, filterGen)
 	}
 	startAsync(func() {
-		p := probeLocation(target)
+		p := probeLocation(target, filter)
 		fyne.Do(func() { finish(p) })
 	})
 }
 
-func (f *fileDialog) finishLocation(target fyne.URI, p locationProbe, confirm bool) {
+func (f *fileDialog) finishLocation(target fyne.URI, p locationProbe, confirm bool, filterGen int) {
 	if p.err != nil {
 		f.showLocationError(p.err)
+		return
+	}
+	if p.filteredOut {
+		// Opening it would bypass the filter the app asked for; say why
+		// nothing happens rather than showing its folder without it.
+		f.showLocationCallout(fmt.Sprintf(lang.L("“%s” is not a file type this dialog opens"), target.Name()))
 		return
 	}
 	f.hideLocationEntry()
@@ -252,12 +289,21 @@ func (f *fileDialog) finishLocation(target fyne.URI, p locationProbe, confirm bo
 			req.onCommitted = f.confirm
 		}
 	case !f.isFolderMode():
-		// Open the file once its folder is shown with it selected, unless
-		// the listing does not show it (hidden, or filtered by type).
+		// Open the file once its folder is shown, with it selected. A hidden
+		// file opens too: it was typed, so it is wanted.
 		req.onCommitted = func() {
-			if _, ok := f.selected[key]; ok && len(f.selected) == 1 {
-				f.handleConfirmTapped()
+			// The probe checked the filter. If it changed while the folder
+			// was read, only a file the listing shows is known to pass.
+			if f.filterGen != filterGen && f.fileList.indexOf(key) < 0 {
+				f.showBanner(fmt.Sprintf(lang.L("“%s” is not a file type this dialog opens"), target.Name()), nil)
+				return
 			}
+			if f.fileList.indexOf(key) < 0 && f.fileList.entries != nil {
+				// Not listed (hidden): the probe found a file, which is all
+				// openFiles needs; describing it would read it on this thread.
+				f.fileList.entries[key] = newBareEntry(target, false)
+			}
+			f.openFiles([]fyne.URI{target})
 		}
 	}
 	f.navigateTo(parent, req)
@@ -291,9 +337,23 @@ func (f *fileDialog) showLocationError(err error) {
 	if f.header == nil || !f.header.locationActive {
 		return
 	}
-	msg := friendlyFSError(err)
-	if errors.Is(err, fs.ErrNotExist) {
+	var msg string
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		msg = lang.L("No such file or folder")
+	case errors.Is(err, errSpecialFile):
+		msg = lang.L("Not a regular file")
+	default:
+		msg = friendlyFSError(err)
+	}
+	f.showLocationCallout(msg)
+}
+
+// showLocationCallout explains msg under the location entry, which stays
+// open for the path to be corrected.
+func (f *fileDialog) showLocationCallout(msg string) {
+	if f.header == nil || !f.header.locationActive {
+		return
 	}
 	f.tips.showCallout(f.header.location, msg)
 }

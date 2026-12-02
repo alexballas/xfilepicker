@@ -645,19 +645,35 @@ func (f *fileDialog) showPlacesMenu(anchor fyne.CanvasObject) {
 // match selected.
 func (f *fileDialog) submitSearch(string) {
 	fl := f.fileList
-	if f.searchEntry.Text != "" && len(fl.filtered) == 1 {
-		if e := fl.entry(fl.filtered[0]); e.isDir {
+	if id, ok := f.soleSearchMatch(); f.searchEntry.Text != "" && ok {
+		if e := fl.entry(fl.filtered[id]); e.isDir {
 			f.navigateToEntry(e)
 			f.ensureFocus()
 			return
 		}
-		f.focusSearchResult(0)
+		f.focusSearchResult(id)
 		if !f.isSaveMode() {
 			f.confirmFromKeyboard()
 		}
 		return
 	}
 	f.focusSearchResult(clampIndex(fl.keyboardFocus, len(fl.filtered)))
+}
+
+// soleSearchMatch is the index of the only result that can be chosen; the
+// muted files of a folder dialog do not count.
+func (f *fileDialog) soleSearchMatch() (int, bool) {
+	id := -1
+	for i, u := range f.fileList.filtered {
+		if !f.selectable(u) {
+			continue
+		}
+		if id >= 0 {
+			return -1, false
+		}
+		id = i
+	}
+	return id, id >= 0
 }
 
 // focusSearchResult moves the keyboard from the search box to item id of

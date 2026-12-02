@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	fyne "github.com/alexballas/refyne/v2"
@@ -32,6 +33,8 @@ func (f *fileDialog) itemMenu(e *fileEntry) *fyne.Menu {
 		if f.isFolderMode() {
 			add(fmt.Sprintf(lang.L("Choose “%s”"), e.name), func() { f.chooseFolder(e.uri) })
 		}
+	case e.inert:
+		// A file in a folder dialog: only its path and name can be copied.
 	case f.isSaveMode():
 		add(lang.L("Use This Name"), func() { f.useSaveName(e.name) })
 	default:
@@ -45,7 +48,9 @@ func (f *fileDialog) itemMenu(e *fileEntry) *fyne.Menu {
 		// folder that can still be browsed.
 		add(lang.L("Show Package Contents"), func() { f.navigateTo(e.uri, loadRequest{}) })
 	}
-	items = append(items, fyne.NewMenuItemSeparator())
+	if len(items) > 0 {
+		items = append(items, fyne.NewMenuItemSeparator())
+	}
 
 	if f.allowMultiple && len(targets) > 1 {
 		// Drops e from a group without losing the rest of it.
@@ -214,10 +219,19 @@ func (f *fileDialog) copyText(lines []string, one, many string) {
 	if len(lines) == 0 || app == nil {
 		return
 	}
-	app.Clipboard().SetContent(strings.Join(lines, "\n"))
+	app.Clipboard().SetContent(strings.Join(lines, lineBreak(runtime.GOOS)))
 	if f.contentArea != nil {
 		f.tips.flash(f.contentArea, countLabel(len(lines), one, many))
 	}
+}
+
+// lineBreak separates the lines of copied text as goos's apps expect:
+// Notepad and the console want CRLF on Windows.
+func lineBreak(goos string) string {
+	if goos == "windows" {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 // displayPath is u as the user would type it: a native path for local files,
