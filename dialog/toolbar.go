@@ -302,11 +302,7 @@ func (h *header) syncView() {
 func (h *header) updateSearchPlaceholder() {
 	name := ""
 	if segs := h.path.segs; len(segs) > 0 {
-		last := segs[len(segs)-1]
-		name = last.label
-		if name == "" {
-			name = last.tip
-		}
+		name = segs[len(segs)-1].name()
 	}
 	width := h.search.Size().Width
 	if width <= 0 {
@@ -629,11 +625,7 @@ func (f *fileDialog) optionsMenu() *fyne.Menu {
 func (f *fileDialog) showHiddenAncestors(segs []pathSegment, anchor fyne.CanvasObject) {
 	items := make([]*fyne.MenuItem, len(segs))
 	for i, seg := range segs {
-		label := seg.label
-		if label == "" {
-			label = seg.tip
-		}
-		item := fyne.NewMenuItem(label, func() {
+		item := fyne.NewMenuItem(seg.name(), func() {
 			f.navigateTo(seg.uri, loadRequest{})
 		})
 		item.Icon = seg.icon

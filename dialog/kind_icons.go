@@ -64,7 +64,7 @@ func kindIcon(e *fileEntry) fyne.Resource {
 		tint = neutralTint
 	}
 	c := tint.light
-	if fyne.CurrentApp().Settings().ThemeVariant() == theme.VariantDark {
+	if currentVariant() == theme.VariantDark {
 		c = tint.dark
 	}
 	return newTintedIcon(e.iconResource(), c)

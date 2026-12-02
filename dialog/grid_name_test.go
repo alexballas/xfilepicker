@@ -44,9 +44,9 @@ func TestFormatGridName_WordAwareWrapping(t *testing.T) {
 	} {
 		var got string
 		if tc.dir {
-			got = formatGridFolderNameWithMeasure(tc.name, tc.width, runeWidth)
+			got = formatGridNameWithMeasure(tc.name, "", tc.width, runeWidth)
 		} else {
-			got = formatGridFileNameWithMeasure(tc.name, tc.width, runeWidth)
+			got = formatGridNameWithMeasure(tc.name, displayExtension(tc.name), tc.width, runeWidth)
 		}
 		if got != tc.want {
 			t.Errorf("%q at %v: got %q, want %q", tc.name, tc.width, got, tc.want)
@@ -56,7 +56,7 @@ func TestFormatGridName_WordAwareWrapping(t *testing.T) {
 
 func TestFormatGridName_MiddleEllipsisKeepsExtensionAndTail(t *testing.T) {
 	name := "a_very_long_file_name_that_should_get_truncated_nicely_in_grid.tar.gz"
-	got := formatGridFileNameWithMeasure(name, 14, runeWidth)
+	got := formatGridNameWithMeasure(name, displayExtension(name), 14, runeWidth)
 	lines := strings.Split(got, "\n")
 	if len(lines) > gridNameLines {
 		t.Fatalf("got %d lines, want at most %d: %q", len(lines), gridNameLines, got)
@@ -93,9 +93,9 @@ func TestFormatGridName_ShortenedNamesStayReadable(t *testing.T) {
 	} {
 		var got string
 		if tc.dir {
-			got = formatGridFolderNameWithMeasure(tc.name, tc.width, runeWidth)
+			got = formatGridNameWithMeasure(tc.name, "", tc.width, runeWidth)
 		} else {
-			got = formatGridFileNameWithMeasure(tc.name, tc.width, runeWidth)
+			got = formatGridNameWithMeasure(tc.name, displayExtension(tc.name), tc.width, runeWidth)
 		}
 		lines := strings.Split(got, "\n")
 		if len(lines) > gridNameLines {

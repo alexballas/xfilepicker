@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/driver/desktop"
@@ -56,15 +56,13 @@ type fileItem struct {
 	visual itemVisual
 	look   entryLook
 
-	rawName         string
 	gridTruncWidth  float32
 	gridTextSize    float32
 	gridLabelQueued bool
 
-	currentPath  string
-	currentView  ViewLayout
-	currentZoom  float32
-	currentIsDir bool
+	currentPath string
+	currentView ViewLayout
+	currentZoom float32
 
 	// Thumbnail request state. thumbSeq increases whenever the cell starts
 	// showing something else, so late timers and results are ignored.
@@ -201,13 +199,11 @@ func (i *fileItem) setURI(u fyne.URI, view ViewLayout) {
 	// The icon comes from the cached entry: a plain URI would make FileIcon
 	// stat, open and sniff the file on every refresh.
 	i.icon.SetURI(entryIconURI{URI: u, entry: e})
-	i.rawName = e.name
-	name := i.rawName
+	name := e.name
 
 	i.currentPath = path
 	i.currentView = view
 	i.currentZoom = zoom
-	i.currentIsDir = e.isDir
 
 	if view == GridView {
 		i.label.Alignment = fyne.TextAlignCenter
@@ -335,7 +331,7 @@ func (i *fileItem) showIcon() {
 	case i.currentView != GridView:
 		res = kindIcon(e)
 	}
-	i.iconVariant = fyne.CurrentApp().Settings().ThemeVariant()
+	i.iconVariant = currentVariant()
 
 	if res == nil {
 		i.icon.Show()
@@ -630,7 +626,7 @@ func (i *fileItem) layoutDecorations(size fyne.Size) {
 func (i *fileItem) applyColors() {
 	// The kind colours are not theme colours: pick them again for the new
 	// variant (the grid's FileIcon asks its URI again when refreshed).
-	if i.entry != nil && i.iconVariant != fyne.CurrentApp().Settings().ThemeVariant() && !i.thumbnail.Visible() {
+	if i.entry != nil && i.iconVariant != currentVariant() && !i.thumbnail.Visible() {
 		i.showIcon()
 	}
 	i.bg.FillColor = theme.Color(theme.ColorNameSelection)
@@ -786,7 +782,7 @@ func (i *fileItem) showContextMenu(pos fyne.Position) {
 }
 
 func (i *fileItem) ensureGridLabel(width float32) {
-	if i == nil || i.label == nil || i.currentView != GridView || i.rawName == "" || width <= 0 {
+	if i.currentView != GridView || i.entry == nil || i.entry.name == "" || width <= 0 {
 		return
 	}
 
@@ -805,7 +801,7 @@ func (i *fileItem) ensureGridLabel(width float32) {
 	fyne.Do(func() {
 		defer func() { i.gridLabelQueued = false }()
 
-		if i == nil || i.label == nil || i.currentView != GridView || i.rawName == "" {
+		if i.currentView != GridView || i.entry == nil || i.entry.name == "" {
 			return
 		}
 		curWidth := i.labelBox.Size().Width
@@ -818,7 +814,7 @@ func (i *fileItem) ensureGridLabel(width float32) {
 			return
 		}
 
-		newText := formatGridName(i.rawName, i.currentIsDir, targetWidth, i.label.TextStyle)
+		newText := formatGridName(i.entry.name, i.entry.isDir, targetWidth, i.label.TextStyle)
 		i.gridTruncWidth = targetWidth
 		i.gridTextSize = curTextSize
 		if i.label.Text != newText {
@@ -959,4 +955,35 @@ func (r *fileItemRenderer) Destroy() {
 	if r.item.onDestroy != nil {
 		r.item.onDestroy()
 	}
+}
+
+// gridNameLines is how many lines a grid cell gives its name.
+const gridNameLines = 2
+
+func calculateItemSizeWithZoom(view ViewLayout, zoom float32) fyne.Size {
+	pad := theme.Padding()
+	if view == GridView {
+		iconSize := float32(fileIconSize) * zoom
+		cellWidth := float32(fileIconCellWidth) * zoom
+		// Icon, then a label tall enough for the wrapped name (its MinSize
+		// includes the label's inner padding), each with padding around it.
+		return fyne.NewSize(cellWidth, pad+iconSize+pad+gridLabelHeight()+pad)
+	}
+
+	// List rows fit the icon or one line of text, whichever is taller, with
+	// padding above and below so a selection never touches the text.
+	iconSize := float32(fileInlineIconSize) * zoom
+	return fyne.NewSize(0, max(iconSize, textLineHeight())+pad*2)
+}
+
+// textLineHeight is the height of one line of body text.
+func textLineHeight() float32 {
+	s, _ := fyne.CurrentApp().Driver().RenderedTextSize("Ag", theme.TextSize(), fyne.TextStyle{}, nil)
+	return s.Height
+}
+
+// gridLabelHeight is the MinSize height of a label showing gridNameLines
+// lines of body text: the lines plus the label's inner padding.
+func gridLabelHeight() float32 {
+	return textLineHeight()*gridNameLines + theme.InnerPadding()*2
 }

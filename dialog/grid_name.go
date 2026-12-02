@@ -25,26 +25,17 @@ func formatGridName(name string, isDir bool, width float32, style fyne.TextStyle
 	measure := func(s string) float32 {
 		return fyne.MeasureText(s, textSize, style).Width
 	}
-	if isDir {
-		return formatGridFolderNameWithMeasure(name, width, measure)
+	ext := ""
+	if !isDir {
+		ext = displayExtension(name)
 	}
-	return formatGridFileNameWithMeasure(name, width, measure)
+	return formatGridNameWithMeasure(name, ext, width, measure)
 }
 
-// formatGridFileNameWithMeasure wraps a file name onto at most gridNameLines
-// lines at word-like boundaries, keeping its extension whole. A name that does
-// not fit is shortened in the middle, keeping the start, a short tail and the
-// extension ("a_very_long_fi…grid.tar.gz").
-func formatGridFileNameWithMeasure(name string, width float32, measure func(string) float32) string {
-	return formatGridNameWithMeasure(name, displayExtension(name), width, measure)
-}
-
-// formatGridFolderNameWithMeasure is formatGridFileNameWithMeasure for folder
-// names, which have no extension.
-func formatGridFolderNameWithMeasure(name string, width float32, measure func(string) float32) string {
-	return formatGridNameWithMeasure(name, "", width, measure)
-}
-
+// formatGridNameWithMeasure wraps a name onto at most gridNameLines lines at
+// word-like boundaries, keeping its extension ext ("" for folders) whole. A
+// name that does not fit is shortened in the middle, keeping the start, a
+// short tail and the extension ("a_very_long_fi…grid.tar.gz").
 func formatGridNameWithMeasure(name, ext string, width float32, measure func(string) float32) string {
 	if name == "" || width <= 0 {
 		return name

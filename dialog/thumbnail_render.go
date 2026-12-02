@@ -126,17 +126,6 @@ func imageThumbnail(path string, size int64) (*image.RGBA, error) {
 	return makeThumbnail(img, orientation), nil
 }
 
-func loadImage(path string) (image.Image, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	img, _, err := image.Decode(bufio.NewReader(f))
-	return img, err
-}
-
 // makeThumbnail scales src so its longest side is at most thumbnailSize,
 // keeping its exact aspect ratio and alpha (there is no background or
 // letterbox), then turns it upright.

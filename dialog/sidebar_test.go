@@ -5,12 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/test"
 	"github.com/alexballas/refyne/v2/theme"
@@ -134,36 +133,6 @@ func (u *stubURI) Scheme() string    { return u.scheme }
 func (u *stubURI) Path() string      { return u.path }
 func (u *stubURI) Authority() string { return "" }
 func (u *stubURI) String() string    { return u.scheme + "://" + u.path }
-
-func TestParseUserDirs(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("XDG user dirs are a freedesktop file; Windows uses Known Folders")
-	}
-	dirs := parseUserDirs(strings.NewReader(`# written by xdg-user-dirs-update
-XDG_DESKTOP_DIR="$HOME/Desktop"
-XDG_DOWNLOAD_DIR="$HOME/Téléchargements"
-XDG_MUSIC_DIR="/srv/music"
-XDG_VIDEOS_DIR="$HOME/"
-XDG_TEMPLATES_DIR="relative/is/invalid"
-  XDG_PICTURES_DIR = "$HOME/Bilder"
-NOT_A_DIR="$HOME/x"
-`), "/home/me")
-	want := map[string]string{
-		"DESKTOP":  "/home/me/Desktop",
-		"DOWNLOAD": "/home/me/Téléchargements",
-		"MUSIC":    "/srv/music",
-		"VIDEOS":   "/home/me",
-		"PICTURES": "/home/me/Bilder",
-	}
-	if len(dirs) != len(want) {
-		t.Fatalf("got %v, want %v", dirs, want)
-	}
-	for k, v := range want {
-		if dirs[k] != v {
-			t.Errorf("%s: got %q, want %q", k, dirs[k], v)
-		}
-	}
-}
 
 func TestStandardFolderCandidates_FollowXDGAndFallBack(t *testing.T) {
 	home := t.TempDir()

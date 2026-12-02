@@ -1,4 +1,4 @@
-//go:build !flatpak && !android && !ios
+//go:build !android && !ios && (!flatpak || windows || wasm || js)
 
 package dialog
 

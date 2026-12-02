@@ -88,7 +88,7 @@ func (r *segmentedRenderer) Layout(size fyne.Size) {
 		seg.Move(fyne.NewPos(w*float32(i), 0))
 		seg.Resize(fyne.NewSize(w, size.Height))
 	}
-	inset := theme.Padding() * 0.75
+	inset := segmentInset()
 	r.thumb.Move(fyne.NewPos(w*float32(r.s.selected)+inset, inset))
 	r.thumb.Resize(fyne.NewSize(w-inset*2, size.Height-inset*2))
 }
@@ -99,7 +99,7 @@ func (r *segmentedRenderer) Refresh() {
 	r.thumb.FillColor = theme.Color(theme.ColorNameBackground)
 	r.thumb.StrokeColor = theme.Color(theme.ColorNameInputBorder)
 	r.thumb.StrokeWidth = 1
-	r.thumb.CornerRadius = max(0, theme.InputRadiusSize()-theme.Padding()*0.75)
+	r.thumb.CornerRadius = max(0, theme.InputRadiusSize()-segmentInset())
 	for _, seg := range r.s.segments {
 		seg.Refresh()
 	}
@@ -168,10 +168,13 @@ type segmentRenderer struct {
 	icon  *widget.Icon
 }
 
+// segmentInset is the gap between the track and a segment's thumb or hover.
+func segmentInset() float32 { return theme.Padding() * 0.75 }
+
 func (r *segmentRenderer) MinSize() fyne.Size { return segmentSize() }
 
 func (r *segmentRenderer) Layout(size fyne.Size) {
-	inset := theme.Padding() * 0.75
+	inset := segmentInset()
 	r.hover.Move(fyne.NewSquareOffsetPos(inset))
 	r.hover.Resize(fyne.NewSize(size.Width-inset*2, size.Height-inset*2))
 	s := theme.IconInlineSize()
@@ -182,7 +185,7 @@ func (r *segmentRenderer) Layout(size fyne.Size) {
 func (r *segmentRenderer) Refresh() {
 	selected := r.seg.ctl.selected == r.seg.index
 	r.hover.FillColor = theme.Color(theme.ColorNameHover)
-	r.hover.CornerRadius = max(0, theme.InputRadiusSize()-theme.Padding()*0.75)
+	r.hover.CornerRadius = max(0, theme.InputRadiusSize()-segmentInset())
 	r.hover.Hidden = selected || !r.seg.hovered
 	r.hover.Refresh()
 	color := theme.ColorNamePlaceHolder

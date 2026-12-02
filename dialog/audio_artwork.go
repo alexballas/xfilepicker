@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -87,7 +88,7 @@ func scanAudioArtwork(directory string) ([]audioArtworkCandidate, error) {
 		}
 		name := entry.Name()
 		extension := strings.ToLower(filepath.Ext(name))
-		if !isAudioArtworkExtension(extension) {
+		if !slices.Contains(audioArtworkExtensions, extension) {
 			continue
 		}
 		info, err := entry.Info()
@@ -147,12 +148,10 @@ func decodeAudioArtworkFile(path string) (image.Image, uint64, error) {
 	}
 	defer file.Close()
 
+	// One byte over the limit is enough for decodeAudioArtwork to refuse it.
 	data, err := io.ReadAll(io.LimitReader(file, maxAudioArtworkInputSize+1))
 	if err != nil {
 		return nil, 0, err
-	}
-	if len(data) > maxAudioArtworkInputSize {
-		return nil, 0, errors.New("audio artwork exceeds 20 MiB")
 	}
 	return decodeAudioArtwork(data)
 }
@@ -214,31 +213,18 @@ func loadEmbeddedAudioArtwork(path string) image.Image {
 	return nil
 }
 
-func isAudioArtworkExtension(extension string) bool {
-	for _, supported := range audioArtworkExtensions {
-		if extension == supported {
-			return true
-		}
-	}
-	return false
-}
-
 func audioArtworkExtensionRank(extension string) int {
-	for i, supported := range audioArtworkExtensions {
-		if extension == supported {
-			return i
-		}
+	if i := slices.Index(audioArtworkExtensions, extension); i >= 0 {
+		return i
 	}
 	return len(audioArtworkExtensions)
 }
 
+// supportsEmbeddedAudioArtwork reports whether the audio file's format can
+// carry tags with pictures: every supported format but WAV.
 func supportsEmbeddedAudioArtwork(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".mp3", ".m4a", ".mp4", ".flac", ".ogg", ".oga", ".opus":
-		return true
-	default:
-		return false
-	}
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext != ".wav" && isSupportedAudio(ext)
 }
 
 func windowsAudioArtworkBases(candidates []audioArtworkCandidate, size string) []string {
@@ -250,18 +236,9 @@ func windowsAudioArtworkBases(candidates []audioArtworkCandidate, size string) [
 		if !strings.HasPrefix(lower, prefix) || !strings.HasSuffix(lower, suffix) || len(lower) == len(prefix)+len(suffix) {
 			continue
 		}
-		if !containsAudioArtworkBase(bases, candidate.base) {
+		if !slices.ContainsFunc(bases, func(b string) bool { return strings.EqualFold(b, candidate.base) }) {
 			bases = append(bases, candidate.base)
 		}
 	}
 	return bases
-}
-
-func containsAudioArtworkBase(bases []string, candidate string) bool {
-	for _, base := range bases {
-		if strings.EqualFold(base, candidate) {
-			return true
-		}
-	}
-	return false
 }

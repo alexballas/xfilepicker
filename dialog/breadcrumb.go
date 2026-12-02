@@ -24,6 +24,14 @@ type pathSegment struct {
 	uri   fyne.URI
 }
 
+// name is the crumb's text, or its tooltip for an icon-only crumb.
+func (s pathSegment) name() string {
+	if s.label != "" {
+		return s.label
+	}
+	return s.tip
+}
+
 // maxPathSegments bounds the storage.Parent walk for non-file schemes.
 const maxPathSegments = 64
 

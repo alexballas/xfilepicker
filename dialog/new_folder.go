@@ -139,14 +139,24 @@ func (f *fileDialog) showOverlay(title string, content fyne.CanvasObject, width 
 // user clicked its title or message) to the control the overlay started
 // on, so Escape, Return and typing keep working. It reports whether it did.
 func (f *fileDialog) overlayKey(ev *fyne.KeyEvent, deliver bool) bool {
+	if !f.refocusOverlay() {
+		return false
+	}
+	if deliver {
+		f.overlayFocus.TypedKey(ev)
+	}
+	return true
+}
+
+// refocusOverlay gives the keyboard back to the open overlay's field when
+// nothing has it (a click beside the overlay drops it). It reports whether
+// it did.
+func (f *fileDialog) refocusOverlay() bool {
 	c := f.parent.Canvas()
 	if f.overlay == nil || f.overlayFocus == nil || c == nil || c.Focused() != nil {
 		return false
 	}
 	c.Focus(f.overlayFocus)
-	if deliver {
-		f.overlayFocus.TypedKey(ev)
-	}
 	return true
 }
 

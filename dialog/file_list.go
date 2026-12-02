@@ -131,13 +131,12 @@ func (o FileSortOrder) valid() bool { return o >= SortNameAsc && o <= SortKindDe
 
 func newFileList(p FilePicker) *fileList {
 	f := &fileList{
-		picker:        p,
-		sortOrder:     SortNameAsc,
-		foldersFirst:  true,
-		zoom:          1.0,
-		keyboardFocus: 0,
-		clicks:        &clickTracker{},
-		live:          make(map[*fileItem]struct{}),
+		picker:       p,
+		sortOrder:    SortNameAsc,
+		foldersFirst: true,
+		zoom:         1.0,
+		clicks:       &clickTracker{},
+		live:         make(map[*fileItem]struct{}),
 	}
 
 	f.overlay = newSelectionOverlay(f.onSelectionDrag, f.onSelectionEnd)
@@ -692,9 +691,7 @@ func (f *fileList) backgroundTapped() {
 	}
 	f.setFocusVisible(false)
 	fd.clearSelection()
-	if c := fd.focusCanvas(); c != nil {
-		f.focusActiveView(c)
-	}
+	f.focusActiveView(fd.focusCanvas())
 }
 
 // openBackgroundMenu opens the folder's context menu at pos in view.
@@ -704,9 +701,7 @@ func (f *fileList) openBackgroundMenu(pos fyne.Position, view fyne.CanvasObject)
 		return
 	}
 	f.setFocusVisible(false)
-	if c := fd.focusCanvas(); c != nil {
-		f.focusActiveView(c)
-	}
+	f.focusActiveView(fd.focusCanvas())
 	fd.showBackgroundMenu(pos, view)
 }
 
@@ -1169,9 +1164,6 @@ func (f *fileList) onResize() {
 }
 
 func (f *fileList) getZoom() float32 {
-	if f.zoom <= 0 {
-		return 1.0
-	}
 	return f.zoom
 }
 
@@ -1657,10 +1649,7 @@ func (f *fileList) updateDragSelection() {
 		stepX := cellWidth + pad
 		stepY := itemSize.Height + pad
 
-		// Robust Logic:
-		// 1. Calculate the range of rows that the rectangle touches.
-		// 2. Iterate only through items in those rows.
-		// 3. Perform strict intersection check.
+		// Only the rows the rectangle touches are checked.
 
 		startRow := int(tl.Y / stepY)
 		endRow := int(br.Y / stepY)
@@ -1773,7 +1762,7 @@ func (f *fileList) onSelectionEnd() {
 	// over blank space shouldn't steal focus.
 	if focusID >= 0 {
 		if fd, ok := f.picker.(*fileDialog); ok {
-			fd.focusFileListPreserveScroll(focusID)
+			f.focusForKeyboardNavPreserveScroll(fd.focusCanvas(), focusID)
 		}
 	}
 }

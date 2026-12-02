@@ -1,18 +1,15 @@
 package dialog
 
 import (
-	"bufio"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/fancyfs"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
@@ -266,52 +263,6 @@ func standardFolderCandidates(home string, dirs map[string]string) []placeCandid
 		})
 	}
 	return out
-}
-
-// configHome is $XDG_CONFIG_HOME, or home/.config.
-func configHome(home string) string {
-	if dir := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
-		return dir
-	}
-	return filepath.Join(home, ".config")
-}
-
-// readUserDirs reads the XDG user-dirs file (see userDirs); it is empty
-// where there is none.
-func readUserDirs(home string) map[string]string {
-	fh, err := os.Open(filepath.Join(configHome(home), "user-dirs.dirs"))
-	if err != nil {
-		return nil
-	}
-	defer fh.Close()
-	return parseUserDirs(fh, home)
-}
-
-// parseUserDirs parses user-dirs.dirs lines such as
-// XDG_DESKTOP_DIR="$HOME/Desktop" into {"DESKTOP": "/home/me/Desktop"}. As
-// the spec says, values are either "$HOME/…" or absolute paths.
-func parseUserDirs(r io.Reader, home string) map[string]string {
-	dirs := map[string]string{}
-	sc := bufio.NewScanner(r)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		k, v, found := strings.Cut(line, "=")
-		k = strings.TrimSpace(k)
-		if !found || strings.HasPrefix(line, "#") || !strings.HasPrefix(k, "XDG_") || !strings.HasSuffix(k, "_DIR") {
-			continue
-		}
-		v = strings.Trim(strings.TrimSpace(v), `"`)
-		switch {
-		case v == "$HOME" || strings.HasPrefix(v, "$HOME/"):
-			v = filepath.Join(home, strings.TrimPrefix(v, "$HOME"))
-		case filepath.IsAbs(v):
-			v = filepath.Clean(v)
-		default:
-			continue
-		}
-		dirs[strings.TrimSuffix(strings.TrimPrefix(k, "XDG_"), "_DIR")] = v
-	}
-	return dirs
 }
 
 // appFilesCandidate is the app's own Documents storage, shown when it holds

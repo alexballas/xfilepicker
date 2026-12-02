@@ -8,3 +8,8 @@ package dialog
 func computerRows() []sidebarRow { return nil }
 
 func deviceCandidates() []placeCandidate { return nil }
+
+// Mobile and browser platforms have no file manager bookmarks or standard
+// folder settings to read.
+func nativeBookmarks(string) []bookmark { return nil }
+func userDirs(string) map[string]string { return nil }

@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"bufio"
 	"container/list"
 	"image"
 	"image/draw"
@@ -138,6 +139,17 @@ func (c *thumbLRU) remove(el *list.Element) {
 // images, PNG for ones that need their alpha channel.
 var diskCacheExts = []string{".jpg", ".png"}
 
+func loadImage(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	img, _, err := image.Decode(bufio.NewReader(f))
+	return img, err
+}
+
 // loadDiskCache returns the disk-cached thumbnail for key, or nil.
 func (m *ThumbnailManager) loadDiskCache(key string) image.Image {
 	if m.cacheDir == "" {
@@ -149,7 +161,7 @@ func (m *ThumbnailManager) loadDiskCache(key string) image.Image {
 		if err != nil {
 			continue
 		}
-		m.markCacheAccessed(cachePath)
+		markCacheAccessed(cachePath)
 		return toRGBA(img)
 	}
 	return nil
@@ -186,7 +198,7 @@ func (m *ThumbnailManager) writeDiskCache(key string, img *image.RGBA) {
 	}
 }
 
-func (m *ThumbnailManager) markCacheAccessed(cachePath string) {
+func markCacheAccessed(cachePath string) {
 	// Do not rely on filesystem atime: it is often disabled, rounded, or delayed
 	// across platforms. Cache file mtime is app-owned and represents last access.
 	now := time.Now()
@@ -253,13 +265,14 @@ func (m *ThumbnailManager) cleanupCache() {
 		return cachedFiles[i].time.Before(cachedFiles[j].time)
 	})
 
+	remaining := len(cachedFiles)
 	for _, f := range cachedFiles {
-		if totalSize <= int64(float64(MaxCacheSize)*0.8) && len(cachedFiles) <= int(float64(MaxCacheFiles)*0.8) {
+		if totalSize <= int64(float64(MaxCacheSize)*0.8) && remaining <= int(float64(MaxCacheFiles)*0.8) {
 			break
 		}
 		_ = os.Remove(filepath.Join(m.cacheDir, f.name))
 		totalSize -= f.size
-		cachedFiles = cachedFiles[1:]
+		remaining--
 	}
 }
 

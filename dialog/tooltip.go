@@ -1,10 +1,9 @@
 package dialog
 
 import (
-	"image/color"
 	"time"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/driver/desktop"
@@ -359,27 +358,6 @@ func (b *tipButton) TypedRune(r rune) {
 }
 
 var _ fyne.Shortcutable = (*tipButton)(nil)
-
-// tapBackstop is an invisible layer under the dialog's content. It takes
-// the clicks nothing else does (labels, padding, gaps between controls),
-// which refyne answers by clearing the focus, and runs onTap so the dialog
-// can hand the keyboard back to the file view.
-type tapBackstop struct {
-	widget.BaseWidget
-	onTap func()
-}
-
-func newTapBackstop(onTap func()) *tapBackstop {
-	b := &tapBackstop{onTap: onTap}
-	b.ExtendBaseWidget(b)
-	return b
-}
-
-func (b *tapBackstop) Tapped(*fyne.PointEvent) { b.onTap() }
-
-func (b *tapBackstop) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(canvas.NewRectangle(color.Transparent))
-}
 
 func newTipButton(icon fyne.Resource, tip, hint string, tips *tooltips, tapped func()) *tipButton {
 	b := &tipButton{tip: tip, hint: hint, tips: tips}

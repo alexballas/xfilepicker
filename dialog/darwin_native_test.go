@@ -14,7 +14,7 @@ import (
 func TestIsPackageDir_AsksLaunchServices(t *testing.T) {
 	root := makeTree(t, "Tool.app/Contents/", "Photos.photoslibrary/", "plain/", "dotted.folder/")
 	for name, want := range map[string]bool{"Tool.app": true, "Photos.photoslibrary": true, "plain": false, "dotted.folder": false} {
-		if got := isPackageDir(filepath.Join(root, name), name); got != want {
+		if got := isPackageDir(filepath.Join(root, name)); got != want {
 			t.Errorf("%s: package %v, want %v", name, got, want)
 		}
 	}

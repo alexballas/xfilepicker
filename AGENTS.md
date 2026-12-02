@@ -15,7 +15,7 @@ The primary logic resides in the `dialog` package.
 - **`thumbnail_manager.go`**: The thumbnail request queue and workers; the caches live in `thumbnail_cache.go` and decoding/FFmpeg in `thumbnail_render.go`.
 
 ### Caching Strategy
-- **Disk Cache**: Located in `os.UserCacheDir()/xfilepicker/thumbnails-v2`. Uses SHA256 hashing of absolute path + size + mod time (no content read). Opaque thumbnails are JPEG, transparent ones PNG.
+- **Disk Cache**: Located in `os.UserCacheDir()/xfilepicker/thumbnails-v2`. Keys are a SHA256 of the absolute path, file size, mod time, cache version and thumbnail size, plus the folder's artwork sidecars for audio files (no content read). Opaque thumbnails are JPEG, transparent ones PNG.
 - **Memory Cache**: "Zero-delay" rendering for recently viewed items.
 
 ### Features to Maintain

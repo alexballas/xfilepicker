@@ -3,13 +3,14 @@ package dialog
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	fyne "github.com/alexballas/refyne/v2"
+	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/driver/desktop"
@@ -464,8 +465,9 @@ func (f *fileDialog) GetView() ViewLayout {
 	return f.view
 }
 
+// zoomScale is the item scale of the zoom level; every writer of zoomLevel
+// clamps it.
 func (f *fileDialog) zoomScale() float32 {
-	f.zoomLevel = clampZoomLevelIndex(f.zoomLevel)
 	return zoomLevels[f.zoomLevel]
 }
 
@@ -565,6 +567,27 @@ func (f *fileDialog) ensureFocus() {
 	if c := f.focusCanvas(); c != nil && c.Focused() == nil {
 		f.fileList.focusActiveView(c)
 	}
+}
+
+// tapBackstop is an invisible layer under the dialog's content. It takes
+// the clicks nothing else does (labels, padding, gaps between controls),
+// which refyne answers by clearing the focus, and runs onTap so the dialog
+// can hand the keyboard back to the file view.
+type tapBackstop struct {
+	widget.BaseWidget
+	onTap func()
+}
+
+func newTapBackstop(onTap func()) *tapBackstop {
+	b := &tapBackstop{onTap: onTap}
+	b.ExtendBaseWidget(b)
+	return b
+}
+
+func (b *tapBackstop) Tapped(*fyne.PointEvent) { b.onTap() }
+
+func (b *tapBackstop) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(canvas.NewRectangle(color.Transparent))
 }
 
 // ownsKeyboard reports whether the dialog is the top-most overlay, i.e. no
@@ -767,43 +790,22 @@ func (f *fileDialog) typedRuneHook(r rune) {
 		f.originalOnTypedRune(r)
 	}
 
-	if f.win == nil {
-		return
-	}
 	if !f.ownsKeyboard() {
 		// Typing goes on in the overlay's field after a click beside it.
-		if c := f.parent.Canvas(); f.overlay != nil && f.overlayFocus != nil && c.Focused() == nil {
-			c.Focus(f.overlayFocus)
+		if f.win != nil && f.refocusOverlay() {
 			f.overlayFocus.TypedRune(r)
 		}
 		return
 	}
 
+	// Type-to-search starts only from nothing focused or a navigation view
+	// (sidebar, file list). The search box handles its own typing, and other
+	// fields (New Folder, the location) must not be interfered with.
 	focused := f.parent.Canvas().Focused()
-
-	// If search entry is already focused, let standard handler work.
-	if focused == f.searchEntry {
-		return
-	}
-
-	// Safe to type-to-search ONLY if focus is:
-	// 1. Nil (nothing focused)
-	// 2. Navigation components (Sidebar, File List)
-	//
-	// If anything else is focused (e.g. New Folder Entry, Rename Entry), we MUST NOT interfere.
-
-	allowed := focused == nil
-
-	if !allowed && f.sidebar != nil && focused == f.sidebar.list {
-		allowed = true
-	}
-	if !allowed && f.fileList != nil {
-		if focused == f.fileList.list || focused == f.fileList.grid {
-			allowed = true
-		}
-	}
-
-	if !allowed {
+	navigating := focused == nil ||
+		f.sidebar != nil && focused == f.sidebar.list ||
+		f.fileList != nil && (focused == f.fileList.list || focused == f.fileList.grid)
+	if !navigating {
 		return
 	}
 
@@ -954,17 +956,6 @@ func (f *fileDialog) focusFileList(id int) {
 	}
 }
 
-// focusFileListPreserveScroll gives the file view keyboard focus after marquee
-// selection without letting the keyboard highlight handoff move the viewport.
-func (f *fileDialog) focusFileListPreserveScroll(id int) {
-	if f.fileList == nil {
-		return
-	}
-	if c := f.focusCanvas(); c != nil {
-		f.fileList.focusForKeyboardNavPreserveScroll(c, id)
-	}
-}
-
 // focusCanvas returns the canvas that owns the dialog's widgets. The modal
 // popup is created on the parent canvas, so the two reference the same object;
 // we prefer the popup's reference and fall back to the parent.
@@ -1094,64 +1085,53 @@ type resizeLayout struct {
 
 func (r *resizeLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	r.internal.Layout(objects, size)
-	if r.onResize != nil {
-		internalChanged := abs32(size.Width-r.lastSize.Width) >= 0.5 || abs32(size.Height-r.lastSize.Height) >= 0.5
-		if internalChanged {
-			r.lastSize = size
-		}
 
-		externalChanged := false
-		if r.externalSize != nil {
-			external := r.externalSize()
-			externalChanged = abs32(external.Width-r.lastExternalSize.Width) >= 0.5 || abs32(external.Height-r.lastExternalSize.Height) >= 0.5
-			if externalChanged {
-				r.lastExternalSize = external
-			}
+	// Only react to real size changes (layouts can run for other reasons).
+	changed := false
+	if sizeChanged(size, r.lastSize) {
+		r.lastSize = size
+		changed = true
+	}
+	if r.externalSize != nil {
+		if external := r.externalSize(); sizeChanged(external, r.lastExternalSize) {
+			r.lastExternalSize = external
+			changed = true
 		}
-
-		// Only react to real size changes (layouts can run for other reasons).
-		if !internalChanged && !externalChanged {
-			return
-		}
-
+	}
+	if changed {
 		r.scheduleResize()
 	}
+}
+
+// sizeChanged reports whether a and b differ by half a pixel or more.
+func sizeChanged(a, b fyne.Size) bool {
+	return abs32(a.Width-b.Width) >= 0.5 || abs32(a.Height-b.Height) >= 0.5
 }
 
 func (r *resizeLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	return r.internal.MinSize(objects)
 }
 
+// scheduleResize runs onResize after the layout, coalescing bursts during a
+// window resize. It is deferred because changing the UI during layout can
+// panic in the refyne driver.
 func (r *resizeLayout) scheduleResize() {
-	// Defer the resize callback to avoid modifying the UI during layout
-	// which can cause panics in refyne driver. Coalesce bursts during window resize.
 	const minInterval = 60 * time.Millisecond
 
-	if r.onResize == nil {
-		return
-	}
-
-	now := time.Now()
-	elapsed := now.Sub(r.lastFired)
+	elapsed := time.Since(r.lastFired)
 	if elapsed >= minInterval {
-		r.lastFired = now
+		r.lastFired = time.Now()
 		fyne.Do(r.onResize)
 		return
 	}
 
 	delay := minInterval - elapsed
-	if delay < 0 {
-		delay = 0
-	}
-
 	if r.timer == nil {
 		r.timer = time.AfterFunc(delay, func() {
 			fyne.Do(func() {
 				r.timer = nil
 				r.lastFired = time.Now()
-				if r.onResize != nil {
-					r.onResize()
-				}
+				r.onResize()
 			})
 		})
 		return
@@ -1452,13 +1432,9 @@ func (f *fileDialog) revealSaveName() {
 	if name == "" || strings.ContainsAny(name, `/\`) {
 		return
 	}
-	foldCase := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
-	for _, u := range f.fileList.filtered {
-		if e := f.fileList.entry(u); !e.isDir && (e.name == name || foldCase && strings.EqualFold(e.name, name)) {
-			f.revealChild(e.key)
-			f.updateFooter()
-			return
-		}
+	if e := f.listedEntry(name); e != nil && !e.isDir {
+		f.revealChild(e.key) // only if the search shows it
+		f.updateFooter()
 	}
 }
 
@@ -1542,14 +1518,6 @@ func (f *fileDialog) loadPrefs() {
 }
 
 // Helpers
-
-func isHidden(file fyne.URI) bool {
-	if file.Scheme() != "file" {
-		return false
-	}
-	name := filepath.Base(file.Path())
-	return name[0] == '.'
-}
 
 func effectiveStartingDir() fyne.ListableURI {
 	// Try home dir

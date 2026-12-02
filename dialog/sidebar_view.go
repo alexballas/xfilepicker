@@ -140,17 +140,25 @@ func (l *sidebarList) refreshRow(id int) {
 // moveCursor steps the cursor over the navigable rows, skipping headers.
 // From no cursor, it starts at the active row.
 func (l *sidebarList) moveCursor(step int) {
-	from := l.cursor
-	if !l.isNavigable(from) {
-		from = l.active
-	}
-	if !l.isNavigable(from) {
+	from := l.cursorOrActive()
+	if from < 0 {
 		l.setCursor(l.firstNavigable(0, 1))
 		return
 	}
 	if next := l.firstNavigable(from+step, step); next >= 0 {
 		l.setCursor(next)
 	}
+}
+
+// cursorOrActive is the cursor's row, or the active row when the cursor is
+// not on a navigable one; -1 when neither is.
+func (l *sidebarList) cursorOrActive() int {
+	for _, id := range []int{l.cursor, l.active} {
+		if l.isNavigable(id) {
+			return id
+		}
+	}
+	return -1
 }
 
 // firstNavigable is the first navigable row from id going in direction
@@ -185,11 +193,8 @@ func (l *sidebarList) scrollToRow(id int) {
 // expect to start from.
 func (l *sidebarList) FocusGained() {
 	l.focused = true
-	if !l.isNavigable(l.cursor) {
-		l.cursor = l.active
-		if !l.isNavigable(l.cursor) {
-			l.cursor = l.firstNavigable(0, 1)
-		}
+	if l.cursor = l.cursorOrActive(); l.cursor < 0 {
+		l.cursor = l.firstNavigable(0, 1)
 	}
 	l.refreshRow(l.cursor)
 	l.scrollToRow(l.cursor)
@@ -545,8 +550,9 @@ func (r *sidebarItemRenderer) Refresh() {
 		icon = theme.NewPrimaryThemedResource(icon)
 	}
 	r.icon.Resource = icon
-	r.text.Color = theme.Color(ink)
-	if !row.available {
+	if row.available {
+		r.text.Color = theme.Color(ink)
+	} else {
 		r.text.Color = mutedText()
 	}
 	r.text.TextSize = theme.TextSize()

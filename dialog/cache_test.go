@@ -160,7 +160,7 @@ func TestThumbnailManager_CleanupCacheUsesLastAccessTime(t *testing.T) {
 		_ = os.Chtimes(path, accessed, accessed)
 	}
 
-	tm.markCacheAccessed(filepath.Join(tmpDir, "a.jpg"))
+	markCacheAccessed(filepath.Join(tmpDir, "a.jpg"))
 	tm.cleanupCache()
 
 	files, err := os.ReadDir(tmpDir)

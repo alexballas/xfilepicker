@@ -152,14 +152,9 @@ func newListHeader(sortOrder func() FileSortOrder, onSort func(sortField, bool))
 
 // sortBy handles a click on a column title.
 func (h *listHeader) sortBy(field sortField) {
-	if h.onSort == nil {
-		return
-	}
 	asc := defaultAscending(field)
-	if h.sortOrder != nil {
-		if current := h.sortOrder(); current.field() == field {
-			asc = !current.ascending()
-		}
+	if current := h.sortOrder(); current.field() == field {
+		asc = !current.ascending()
 	}
 	h.onSort(field, asc)
 }
@@ -244,9 +239,6 @@ func newHeaderCell(h *listHeader, field sortField, title string, trailing bool) 
 // active reports whether the listing is sorted by this column, and in which
 // direction.
 func (c *headerCell) active() (on, ascending bool) {
-	if c.header.sortOrder == nil {
-		return false, false
-	}
 	order := c.header.sortOrder()
 	return order.field() == c.field, order.ascending()
 }

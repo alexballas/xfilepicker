@@ -391,6 +391,20 @@ func filterDescription(filter storage.FileFilter) string {
 	return describeFilter(filter, 0)
 }
 
+// commonFamily is the MIME family ("image", "audio", ...) every type shares,
+// or "" when they differ; mimeOf gives each type's MIME type.
+func commonFamily(types []string, mimeOf func(string) string) string {
+	family := ""
+	for i, t := range types {
+		main, _, _ := strings.Cut(mimeOf(t), "/")
+		if i > 0 && main != family {
+			return ""
+		}
+		family = main
+	}
+	return family
+}
+
 // describeFilter names filter, listing at most limit of its extensions or
 // MIME types (all of them when limit is 0). A filter whose types are all
 // pictures, sounds or videos is named after them.
@@ -400,27 +414,15 @@ func describeFilter(filter storage.FileFilter, limit int) string {
 	switch ff := filter.(type) {
 	case *storage.ExtensionFileFilter:
 		types = ff.Extensions
-		for i, ext := range types {
-			main, _, _ := strings.Cut(mime.TypeByExtension(ext), "/")
+		family = commonFamily(types, func(ext string) string {
 			if imageExtensions[strings.ToLower(strings.TrimPrefix(ext, "."))] {
-				main = "image"
+				return "image"
 			}
-			if i > 0 && main != family {
-				family = ""
-				break
-			}
-			family = main
-		}
+			return mime.TypeByExtension(ext)
+		})
 	case *storage.MimeTypeFileFilter:
 		types = ff.MimeTypes
-		for i, t := range types {
-			main, _, _ := strings.Cut(t, "/")
-			if i > 0 && main != family {
-				family = ""
-				break
-			}
-			family = main
-		}
+		family = commonFamily(types, func(t string) string { return t })
 	default:
 		return lang.L("Filtered")
 	}

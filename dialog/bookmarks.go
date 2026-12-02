@@ -1,15 +1,11 @@
 package dialog
 
 import (
-	"bufio"
-	"io"
-	"net/url"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
 )
@@ -20,47 +16,6 @@ import (
 // the platform; they are only ever read, never changed.
 type bookmark struct {
 	path, label string
-}
-
-// readGTKBookmarks reads the user's GTK bookmarks, from both the current
-// and the legacy file. They are only ever read: the sidebar shows them, but
-// never changes them.
-func readGTKBookmarks(home string) []bookmark {
-	var out []bookmark
-	for _, name := range []string{
-		filepath.Join(configHome(home), "gtk-3.0", "bookmarks"),
-		filepath.Join(home, ".gtk-bookmarks"),
-	} {
-		fh, err := os.Open(name)
-		if err != nil {
-			continue
-		}
-		out = append(out, parseGTKBookmarks(fh)...)
-		_ = fh.Close()
-	}
-	return out
-}
-
-// parseGTKBookmarks parses lines of the form "file:///path/to/dir Label".
-// The label is optional (the folder's name is used then), paths are
-// percent-decoded, and anything that is not a local folder (smb://, sftp://
-// and so on) is skipped.
-func parseGTKBookmarks(r io.Reader) []bookmark {
-	var out []bookmark
-	sc := bufio.NewScanner(r)
-	for sc.Scan() {
-		raw, label, _ := strings.Cut(strings.TrimSpace(sc.Text()), " ")
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "file" || u.Host != "" && u.Host != "localhost" || u.Path == "" {
-			continue
-		}
-		p := filepath.Clean(filepath.FromSlash(u.Path))
-		if label = strings.TrimSpace(label); label == "" {
-			label = filepath.Base(p)
-		}
-		out = append(out, bookmark{path: p, label: label})
-	}
-	return out
 }
 
 // bookmarkCandidates turns bookmarks into sidebar rows, skipping folders

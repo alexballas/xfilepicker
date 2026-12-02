@@ -14,7 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/fancyfs"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
@@ -290,8 +290,7 @@ func entryFromLstat(u fyne.URI, childPath string, info fs.FileInfo) *fileEntry {
 // judged by its target, name included: a link called "Safari" to Safari.app
 // is the app.
 func isPackageAt(p string, isLink bool) bool {
-	p = packagePath(p, isLink)
-	return isPackageDir(p, filepath.Base(p))
+	return isPackageDir(packagePath(p, isLink))
 }
 
 // packagePath is the folder to ask about being a package: a link's target,
@@ -459,4 +458,14 @@ func digitRun(s string) string {
 		i++
 	}
 	return s[:i]
+}
+
+// isHidden reports whether a local file is hidden by the dot-prefix
+// convention.
+func isHidden(file fyne.URI) bool {
+	if file.Scheme() != "file" {
+		return false
+	}
+	name := filepath.Base(file.Path())
+	return name[0] == '.'
 }

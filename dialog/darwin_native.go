@@ -94,7 +94,7 @@ func nativeBookmarks(string) []bookmark {
 // listing shows them as single items.
 func withoutPackages(bookmarks []bookmark) []bookmark {
 	return slices.DeleteFunc(bookmarks, func(b bookmark) bool {
-		return isPackageDir(b.path, filepath.Base(b.path))
+		return isPackageDir(b.path)
 	})
 }
 
@@ -104,8 +104,8 @@ func userDirs(string) map[string]string { return nil }
 
 // isPackageDir reports whether the folder at path is a package. Packages
 // always have an extension, which spares the lookup for most folders.
-func isPackageDir(path, name string) bool {
-	if !strings.Contains(strings.TrimPrefix(name, "."), ".") {
+func isPackageDir(path string) bool {
+	if !strings.Contains(strings.TrimPrefix(filepath.Base(path), "."), ".") {
 		return false
 	}
 	cs := C.CString(path)
