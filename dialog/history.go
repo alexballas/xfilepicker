@@ -3,7 +3,7 @@ package dialog
 import (
 	"path/filepath"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/storage"
 )
 
@@ -162,11 +162,9 @@ func (f *fileDialog) updateNavButtons() {
 	setEnabled(f.header.up, parentOf(f.dir) != nil)
 }
 
-func setEnabled(b interface {
-	Enable()
-	Disable()
-	Disabled() bool
-}, on bool) {
+// setEnabled enables or disables b, skipping the refresh when it is already
+// in that state.
+func setEnabled(b fyne.Disableable, on bool) {
 	if b.Disabled() == !on {
 		return
 	}

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
@@ -199,7 +199,7 @@ func (f *fileDialog) failLoad(dir fyne.URI, req loadRequest, snap dirSnapshot, e
 	if f.sidebar != nil {
 		f.sidebar.SyncSelection(f.dir)
 	}
-	f.showBanner(fmt.Sprintf(lang.L("Can’t open “%s”: %s"), dir.Name(), friendlyFSError(err)), retry)
+	f.showBanner(cantOpenText(dir.Name(), friendlyFSError(err)), retry)
 }
 
 // showLocation points the dialog at snap's folder and shows its entries with
@@ -432,15 +432,12 @@ func (f *fileDialog) contentStateSpec() contentStateSpec {
 			onAction: newFolder.onAction,
 		}
 	case snap.filteredOut > 0:
-		caption := fmt.Sprintf(lang.L("%d files hidden by the file type filter"), snap.filteredOut)
-		if snap.filteredOut == 1 {
-			caption = lang.L("1 file hidden by the file type filter")
-		}
 		return contentStateSpec{
-			kind:     stateFilteredOut,
-			icon:     theme.FileIcon(),
-			title:    lang.L("No matching files"),
-			caption:  caption,
+			kind:  stateFilteredOut,
+			icon:  theme.FileIcon(),
+			title: lang.L("No matching files"),
+			caption: countLabel(snap.filteredOut,
+				lang.L("1 file hidden by the file type filter"), lang.L("%d files hidden by the file type filter")),
 			action:   lang.L("Show All Files"),
 			onAction: func() { f.setFilterDisabled(true) },
 		}

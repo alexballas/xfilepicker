@@ -93,13 +93,24 @@ func keyBindings(goos string) []keyBinding {
 	)
 }
 
+// platformBindings is keyBindings for the running platform.
+var platformBindings = keyBindings(runtime.GOOS)
+
+// firstBinding returns the first binding of a, which menus and tooltips show.
+func firstBinding(a keyAction) (keyBinding, bool) {
+	for _, b := range platformBindings {
+		if b.action == a {
+			return b, true
+		}
+	}
+	return keyBinding{}, false
+}
+
 // shortcutFor returns the shortcut bound to a, for fyne.MenuItem.Shortcut,
 // which shows it as a hint.
 func shortcutFor(a keyAction) fyne.Shortcut {
-	for _, b := range keyBindings(runtime.GOOS) {
-		if b.action == a {
-			return &desktop.CustomShortcut{KeyName: b.key, Modifier: b.mods}
-		}
+	if b, ok := firstBinding(a); ok {
+		return &desktop.CustomShortcut{KeyName: b.key, Modifier: b.mods}
 	}
 	return nil
 }
@@ -107,10 +118,8 @@ func shortcutFor(a keyAction) fyne.Shortcut {
 // shortcutText renders a's shortcut for a tooltip: "Alt+←", or "⌘[" on
 // macOS.
 func shortcutText(a keyAction) string {
-	for _, b := range keyBindings(runtime.GOOS) {
-		if b.action == a {
-			return formatShortcut(b.key, b.mods, runtime.GOOS)
-		}
+	if b, ok := firstBinding(a); ok {
+		return formatShortcut(b.key, b.mods, runtime.GOOS)
 	}
 	return ""
 }
@@ -203,7 +212,7 @@ func (f *fileDialog) dispatchShortcut(s fyne.Shortcut, views bool) bool {
 
 // dispatchKey runs the command bound to key with exactly mods held.
 func (f *fileDialog) dispatchKey(key fyne.KeyName, mods fyne.KeyModifier, views bool) bool {
-	for _, b := range keyBindings(runtime.GOOS) {
+	for _, b := range platformBindings {
 		if b.key == key && b.mods == mods && (views || !b.viewsOnly) {
 			f.runAction(b.action)
 			return true

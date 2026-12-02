@@ -21,7 +21,7 @@ func calculateItemSizeWithZoom(view ViewLayout, zoom float32) fyne.Size {
 	// List rows fit the icon or one line of text, whichever is taller, with
 	// padding above and below so a selection never touches the text.
 	iconSize := float32(fileInlineIconSize) * zoom
-	return fyne.NewSize(0, fyne.Max(iconSize, textLineHeight())+pad*2)
+	return fyne.NewSize(0, max(iconSize, textLineHeight())+pad*2)
 }
 
 // textLineHeight is the height of one line of body text.

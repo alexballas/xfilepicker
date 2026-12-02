@@ -19,7 +19,7 @@ func formatGridName(name string, isDir bool, width float32, style fyne.TextStyle
 	}
 	// The label insets its text by the inner padding on both sides; keep a
 	// little extra so rounding never clips the last glyph.
-	width = max32(width-theme.InnerPadding()*2-2, 0)
+	width = max(width-theme.InnerPadding()*2-2, 0)
 
 	textSize := theme.TextSize()
 	measure := func(s string) float32 {

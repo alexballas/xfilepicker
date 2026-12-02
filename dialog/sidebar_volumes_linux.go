@@ -42,7 +42,7 @@ func linuxExternalVolumePaths(mountInfo io.Reader) []string {
 func isLinuxExternalVolumePath(path string) bool {
 	path = filepath.Clean(path)
 	for _, root := range []string{"/media", "/run/media", "/mnt"} {
-		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+		if pathWithin(path, root) {
 			return true
 		}
 	}

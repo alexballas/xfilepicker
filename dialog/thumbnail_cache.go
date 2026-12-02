@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -232,7 +233,7 @@ func (m *ThumbnailManager) cleanupCache() {
 			}
 			continue
 		}
-		if ext != ".jpg" && ext != ".png" {
+		if !slices.Contains(diskCacheExts, ext) {
 			continue
 		}
 		cachedFiles = append(cachedFiles, fileInfo{

@@ -12,14 +12,17 @@ import (
 	"github.com/alexballas/refyne/v2/widget"
 )
 
-// dialogEntry is a text field of the dialog (the location entry and the
-// save name): Escape goes to the dialog instead of being ignored, and the
-// dialog's commands (Ctrl+L, Alt+arrows, F5...) work while typing; text
-// editing keys and shortcuts (copy, paste, word movement) stay with the
-// field.
+// dialogEntry is a text field of the dialog (the location entry, the save
+// name and the search box): Escape goes to the dialog instead of being
+// ignored, and the dialog's commands (Ctrl+L, Alt+arrows, F5...) work while
+// typing; text editing keys and shortcuts (copy, paste, word movement) stay
+// with the field.
 type dialogEntry struct {
 	widget.Entry
 
+	// clearOnEscape empties the field before onEscape runs, so the search
+	// box's OnChanged resets the filter when Escape cancels a search.
+	clearOnEscape bool
 	onEscape      func()
 	onFocusGained func()
 	onFocusLost   func()
@@ -35,8 +38,13 @@ func newDialogEntry() *dialogEntry {
 }
 
 func (e *dialogEntry) TypedKey(key *fyne.KeyEvent) {
-	if key.Name == fyne.KeyEscape && e.onEscape != nil {
-		e.onEscape()
+	if key.Name == fyne.KeyEscape && (e.clearOnEscape || e.onEscape != nil) {
+		if e.clearOnEscape {
+			e.SetText("")
+		}
+		if e.onEscape != nil {
+			e.onEscape()
+		}
 		return
 	}
 	if e.onKey != nil && e.onKey(key) {

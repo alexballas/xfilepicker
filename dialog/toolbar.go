@@ -67,7 +67,7 @@ type header struct {
 	back, forward, up *tipButton
 	path              *breadcrumb
 	location          *dialogEntry // the path bar's editable form
-	search            *typeSearchEntry
+	search            *dialogEntry
 	searchBtn         *tipButton // compact tiers: opens the search box
 	clear             *iconAction
 	sort              *tipButton
@@ -136,15 +136,17 @@ func (f *fileDialog) newHeader() *header {
 	h.clear.Hide()
 	h.search.Icon = theme.SearchIcon()
 	h.search.ActionItem = h.clear
-	h.search.onFocusChanged = func(focused bool) {
+	searchFocus := func(focused bool) {
 		h.searchFocused = focused
 		f.fileList.setSearchHint(focused && h.search.Text != "")
 		h.syncSearch()
 	}
+	h.search.onFocusGained = func() { searchFocus(true) }
+	h.search.onFocusLost = func() { searchFocus(false) }
 	h.searchBtn = newTipButton(theme.SearchIcon(), lang.L("Search"), shortcutText(actFind), tips, h.openSearch)
 	h.searchBtn.Hide()
 
-	h.sort = newTipButton(theme.MenuDropDownIcon(), lang.L("Sort"), "", tips, func() { f.showSortMenu(h.sort) })
+	h.sort = newTipButton(theme.MenuDropDownIcon(), lang.L("Sort"), "", tips, func() { f.showMenuBelow(f.sortMenu(), h.sort) })
 	h.sort.IconPlacement = widget.ButtonIconTrailingText
 	h.syncSort()
 
@@ -167,7 +169,7 @@ func (f *fileDialog) newHeader() *header {
 	if f.isSaveMode() || f.isFolderMode() {
 		h.newFolder = newTipButton(theme.FolderNewIcon(), lang.L("New Folder"), shortcutText(actNewFolder), tips, f.showNewFolderDialog)
 	}
-	h.more = newTipButton(theme.MoreVerticalIcon(), lang.L("More Options"), "", tips, func() { f.showOptionsMenu(h.more) })
+	h.more = newTipButton(theme.MoreVerticalIcon(), lang.L("More Options"), "", tips, func() { f.showMenuBelow(f.optionsMenu(), h.more) })
 	for _, b := range []*tipButton{h.places, h.back, h.forward, h.up, h.searchBtn, h.sort, h.newFolder, h.more} {
 		if b != nil {
 			b.keys = f
@@ -362,7 +364,7 @@ func (l *headerLayout) Layout(_ []fyne.CanvasObject, size fyne.Size) {
 	h := l.h
 	gap := theme.Padding()
 	group := gap * 2
-	pillH := fyne.Min(l.pillHeight(), size.Height)
+	pillH := min(l.pillHeight(), size.Height)
 	put := func(o fyne.CanvasObject, x, w, ht float32) {
 		o.Resize(fyne.NewSize(w, ht))
 		o.Move(fyne.NewPos(x, (size.Height-ht)/2))
@@ -422,7 +424,7 @@ func (l *headerLayout) Layout(_ []fyne.CanvasObject, size fyne.Size) {
 	}
 
 	// Middle: whatever is showing there takes the remaining width.
-	mid := fyne.Max(0, right-x)
+	mid := max(0, right-x)
 	for _, o := range []fyne.CanvasObject{h.path, h.location} {
 		put(o, x, mid, pillH)
 	}
@@ -444,7 +446,7 @@ type headerPlan struct {
 // this a wider dialog could show less of the path than a narrower,
 // compact one.
 func (h *header) plan(width float32) headerPlan {
-	wide := fyne.Max(minSearchWidth, fyne.Min(width*0.2, 240))
+	wide := max(minSearchWidth, min(width*0.2, 240))
 	p := headerPlan{title: true, inlineSearch: true, searchWidth: wide}
 	if width <= 0 {
 		return p
@@ -452,7 +454,7 @@ func (h *header) plan(width float32) headerPlan {
 	need := h.path.naturalWidth()
 	fitBox := func() bool {
 		short := need - h.pathRoom(width, p.title, true, wide)
-		p.searchWidth = fyne.Max(minSearchWidth, wide-fyne.Max(0, short))
+		p.searchWidth = max(minSearchWidth, wide-max(0, short))
 		return short <= wide-p.searchWidth
 	}
 	if fitBox() {
@@ -528,7 +530,7 @@ func (l *headerLayout) MinSize([]fyne.CanvasObject) fyne.Size {
 	h := l.h
 	w := h.up.MinSize().Width + h.searchBtn.MinSize().Width + h.view.MinSize().Width +
 		h.more.MinSize().Width + theme.Padding()*8 + 96
-	ht := fyne.Max(l.pillHeight(), h.more.MinSize().Height)
+	ht := max(l.pillHeight(), h.more.MinSize().Height)
 	return fyne.NewSize(w, ht)
 }
 
@@ -566,11 +568,6 @@ func sortDirectionLabels(field sortField) (asc, desc string) {
 	return lang.L("A to Z"), lang.L("Z to A")
 }
 
-// showSortMenu opens the sort menu under anchor.
-func (f *fileDialog) showSortMenu(anchor fyne.CanvasObject) {
-	f.ShowMenu(f.sortMenu(), fyne.NewPos(0, anchor.Size().Height), anchor)
-}
-
 // sortMenu offers the sort fields (picking the current one again flips the
 // direction; another starts in its natural direction), the direction and
 // Folders First.
@@ -600,11 +597,6 @@ func (f *fileDialog) sortMenu() *fyne.Menu {
 
 	items = append(items, fyne.NewMenuItemSeparator(), asc, desc, fyne.NewMenuItemSeparator(), folders)
 	return fyne.NewMenu("", items...)
-}
-
-// showOptionsMenu opens the ⋮ menu under anchor.
-func (f *fileDialog) showOptionsMenu(anchor fyne.CanvasObject) {
-	f.ShowMenu(f.optionsMenu(), fyne.NewPos(0, anchor.Size().Height), anchor)
 }
 
 // optionsMenu is the ⋮ menu: hidden files, zoom, and New Folder in open mode
@@ -650,7 +642,7 @@ func (f *fileDialog) showHiddenAncestors(segs []pathSegment, anchor fyne.CanvasO
 		}
 		items[i] = item
 	}
-	f.ShowMenu(fyne.NewMenu("", items...), fyne.NewPos(0, anchor.Size().Height), anchor)
+	f.showMenuBelow(fyne.NewMenu("", items...), anchor)
 }
 
 // showPlacesMenu offers the sidebar's places while the sidebar is hidden.
@@ -658,7 +650,7 @@ func (f *fileDialog) showPlacesMenu(anchor fyne.CanvasObject) {
 	if f.sidebar == nil {
 		return
 	}
-	f.ShowMenu(f.sidebar.placesMenu(), fyne.NewPos(0, anchor.Size().Height), anchor)
+	f.showMenuBelow(f.sidebar.placesMenu(), anchor)
 }
 
 // submitSearch handles Return in the search box: a single match is opened
@@ -699,15 +691,15 @@ func (f *fileDialog) focusSearchResult(id int) {
 // searchKey handles the keys that leave the search box for the results:
 // Down and Page Down go to the highlighted match, Up to the last one. Keys
 // the box has no use for (F5) run their commands.
-func (f *fileDialog) searchKey(name fyne.KeyName) bool {
+func (f *fileDialog) searchKey(key *fyne.KeyEvent) bool {
 	fl := f.fileList
-	switch name {
+	switch key.Name {
 	case fyne.KeyDown, fyne.KeyPageDown:
 		f.focusSearchResult(clampIndex(fl.keyboardFocus, len(fl.filtered)))
 	case fyne.KeyUp:
 		f.focusSearchResult(len(fl.filtered) - 1)
 	default:
-		return f.dispatchKey(name, currentKeyboardModifiers(), false)
+		return f.dispatchKey(key.Name, currentKeyboardModifiers(), false)
 	}
 	return true
 }

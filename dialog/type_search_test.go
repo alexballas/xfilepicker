@@ -23,7 +23,7 @@ func TestTypeToSearchFromFocusedList(t *testing.T) {
 	t.Cleanup(a.Quit)
 	w := a.NewWindow("Test")
 
-	searchEntry := newTypeSearchEntry()
+	searchEntry := newDialogEntry()
 	fd := &fileDialog{
 		searchEntry: searchEntry,
 		parent:      w,
@@ -74,7 +74,8 @@ func TestSearchEntryEscapeClearsAndUnfocuses(t *testing.T) {
 	t.Cleanup(a.Quit)
 	w := a.NewWindow("Test")
 
-	entry := newTypeSearchEntry()
+	entry := newDialogEntry()
+	entry.clearOnEscape = true
 
 	var filter string
 	entry.OnChanged = func(s string) { filter = s }
@@ -262,7 +263,7 @@ func TestTypeToSearch(t *testing.T) {
 	w := a.NewWindow("Test")
 
 	// Mock fileDialog structure minimal needed
-	searchEntry := newTypeSearchEntry()
+	searchEntry := newDialogEntry()
 	fd := &fileDialog{
 		searchEntry: searchEntry,
 		parent:      w,

@@ -59,7 +59,7 @@ func listColumns(width float32) columnLayout {
 		c.modX = x
 		x -= m.gap
 	}
-	c.nameW = max32(x, 0)
+	c.nameW = max(x, 0)
 	return c
 }
 
@@ -88,7 +88,7 @@ func listMetrics() columnMetrics {
 	widest := func(samples ...string) float32 {
 		w := float32(0)
 		for _, s := range samples {
-			w = max32(w, fyne.MeasureText(s, ts, fyne.TextStyle{}).Width)
+			w = max(w, fyne.MeasureText(s, ts, fyne.TextStyle{}).Width)
 		}
 		return w
 	}
@@ -98,10 +98,10 @@ func listMetrics() columnMetrics {
 	}
 	metricsCache = columnMetrics{
 		textSize: ts,
-		mod: max32(title(lang.L("Modified")), widest("Wednesday 00:00", "Sep 30, 2026",
+		mod: max(title(lang.L("Modified")), widest("Wednesday 00:00", "Sep 30, 2026",
 			fmt.Sprintf(lang.L("Yesterday %s"), "00:00"), fmt.Sprintf(lang.L("Today %s"), "00:00"))),
-		size: max32(title(lang.L("Size")), widest("999.9 MB", "999 "+lang.L("bytes"))),
-		kind: max32(title(lang.L("Kind")), widest(lang.L("PDF Document"), lang.L("Presentation"), lang.L("Spreadsheet"))),
+		size: max(title(lang.L("Size")), widest("999.9 MB", "999 "+lang.L("bytes"))),
+		kind: max(title(lang.L("Kind")), widest(lang.L("PDF Document"), lang.L("Presentation"), lang.L("Spreadsheet"))),
 
 		gap:     theme.InnerPadding() * 2,
 		margin:  theme.Padding() * 3,

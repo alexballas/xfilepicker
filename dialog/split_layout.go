@@ -45,7 +45,7 @@ func newSidebarSplit(sidebar, content fyne.CanvasObject, width float32, onWidthC
 func bodyBleed() float32 { return theme.Padding() }
 
 func clampSidebarWidth(w float32) float32 {
-	return fyne.Max(minSidebarWidth, fyne.Min(w, maxSidebarWidth))
+	return max(minSidebarWidth, min(w, maxSidebarWidth))
 }
 
 // sidebarWidth is the width the sidebar gets out of total.
@@ -53,7 +53,7 @@ func (s *sidebarSplit) sidebarWidth(total float32) float32 {
 	if s.collapsed {
 		return 0
 	}
-	return fyne.Max(0, fyne.Min(s.width, total-minContentWidth))
+	return max(0, min(s.width, total-minContentWidth))
 }
 
 func (s *sidebarSplit) Layout(_ []fyne.CanvasObject, size fyne.Size) {
@@ -77,8 +77,8 @@ func (s *sidebarSplit) MinSize([]fyne.CanvasObject) fyne.Size {
 	min := s.content.MinSize()
 	if !s.collapsed {
 		sb := s.sidebar.MinSize()
-		min.Width += fyne.Max(sb.Width, minSidebarWidth) + theme.SeparatorThicknessSize()
-		min.Height = fyne.Max(min.Height, sb.Height)
+		min.Width += max(sb.Width, minSidebarWidth) + theme.SeparatorThicknessSize()
+		min.Height = max(min.Height, sb.Height)
 	}
 	return min
 }

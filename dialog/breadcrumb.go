@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/driver/desktop"
 	"github.com/alexballas/refyne/v2/lang"
@@ -59,16 +59,9 @@ func pathSegments(u fyne.URI, home, goos string) []pathSegment {
 func localSegments(p, home, goos string) []pathSegment {
 	p = strings.TrimSuffix(filepath.ToSlash(p), "/")
 	home = strings.TrimSuffix(filepath.ToSlash(home), "/")
-	hasPrefix := strings.HasPrefix
-	if goos == "windows" {
-		hasPrefix = func(s, prefix string) bool {
-			return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
-		}
-	}
-
 	var root pathSegment
 	switch {
-	case home != "" && hasPrefix(p, home) && (len(p) == len(home) || p[len(home)] == '/'):
+	case home != "" && pathWithin(foldPath(p, goos), foldPath(home, goos)):
 		root = pathSegment{label: lang.L("Home"), icon: theme.HomeIcon(), path: home}
 	case strings.HasPrefix(p, "//"):
 		// A UNC path: \\server\share is one crumb.
@@ -512,7 +505,7 @@ func crumbWidth(seg pathSegment, current bool) float32 {
 func (r *crumbRenderer) MinSize() fyne.Size {
 	h := textLineHeight()
 	if r.icon != nil {
-		h = fyne.Max(h, theme.IconInlineSize())
+		h = max(h, theme.IconInlineSize())
 	}
 	return fyne.NewSize(crumbWidth(r.crumb.seg, r.crumb.current), h+theme.Padding())
 }

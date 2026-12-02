@@ -220,7 +220,7 @@ func (t *tooltips) place(b *bubble, anchor fyne.CanvasObject) {
 	if b.isError {
 		x = pos.X
 	}
-	x = fyne.Max(gap, fyne.Min(x, room.Width-size.Width-gap))
+	x = max(gap, min(x, room.Width-size.Width-gap))
 	y := pos.Y + a.Height + gap
 	if y+size.Height > room.Height-gap {
 		y = pos.Y - size.Height - gap
@@ -468,7 +468,7 @@ func (r *iconActionRenderer) MinSize() fyne.Size {
 }
 
 func (r *iconActionRenderer) Layout(size fyne.Size) {
-	d := fyne.Min(size.Width, size.Height) - theme.Padding()
+	d := min(size.Width, size.Height) - theme.Padding()
 	r.bg.Move(fyne.NewPos((size.Width-d)/2, (size.Height-d)/2))
 	r.bg.Resize(fyne.NewSquareSize(d))
 	s := theme.IconInlineSize() * 0.8

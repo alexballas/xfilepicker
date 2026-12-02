@@ -99,7 +99,7 @@ func (r *segmentedRenderer) Refresh() {
 	r.thumb.FillColor = theme.Color(theme.ColorNameBackground)
 	r.thumb.StrokeColor = theme.Color(theme.ColorNameInputBorder)
 	r.thumb.StrokeWidth = 1
-	r.thumb.CornerRadius = fyne.Max(0, theme.InputRadiusSize()-theme.Padding()*0.75)
+	r.thumb.CornerRadius = max(0, theme.InputRadiusSize()-theme.Padding()*0.75)
 	for _, seg := range r.s.segments {
 		seg.Refresh()
 	}
@@ -182,7 +182,7 @@ func (r *segmentRenderer) Layout(size fyne.Size) {
 func (r *segmentRenderer) Refresh() {
 	selected := r.seg.ctl.selected == r.seg.index
 	r.hover.FillColor = theme.Color(theme.ColorNameHover)
-	r.hover.CornerRadius = fyne.Max(0, theme.InputRadiusSize()-theme.Padding()*0.75)
+	r.hover.CornerRadius = max(0, theme.InputRadiusSize()-theme.Padding()*0.75)
 	r.hover.Hidden = selected || !r.seg.hovered
 	r.hover.Refresh()
 	color := theme.ColorNamePlaceHolder

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/driver/desktop"
@@ -196,7 +196,7 @@ type fileDialog struct {
 	// filterDisabled: the user chose All Files in the footer's chip.
 	filterDisabled bool
 
-	searchEntry *typeSearchEntry
+	searchEntry *dialogEntry
 
 	// searchReturnFocus remembers the widget that held keyboard focus when
 	// type-to-search stole it (typically the file list or sidebar), so Escape
@@ -508,6 +508,11 @@ func (f *fileDialog) ShowMenu(menu *fyne.Menu, pos fyne.Position, obj fyne.Canva
 	})
 }
 
+// showMenuBelow opens menu just below anchor, for header controls.
+func (f *fileDialog) showMenuBelow(menu *fyne.Menu, anchor fyne.CanvasObject) {
+	f.ShowMenu(menu, fyne.NewPos(0, anchor.Size().Height), anchor)
+}
+
 // showMenuAbove opens menu just above anchor, for controls at the bottom of
 // the dialog.
 func (f *fileDialog) showMenuAbove(menu *fyne.Menu, anchor fyne.CanvasObject) {
@@ -521,14 +526,9 @@ func (f *fileDialog) showMenu(menu *fyne.Menu, at func(fyne.Size) fyne.Position)
 	f.DismissMenu()
 	f.tips.hide()
 
-	canvas := f.parent.Canvas()
-	if f.win != nil {
-		canvas = f.win.Canvas
-	}
-
 	// A PopUpMenu takes keyboard focus while open (arrows, Return, Escape) and
 	// clamps itself to the canvas. It dismisses itself before running an item.
-	m := widget.NewPopUpMenu(menu, canvas)
+	m := widget.NewPopUpMenu(menu, f.focusCanvas())
 	m.OnDismiss = func() {
 		m.Hide()
 		if f.activeMenu == m {
@@ -592,9 +592,7 @@ func (f *fileDialog) Select(id int) {
 	f.selected = make(map[string]fyne.URI)
 	f.selected[uri.String()] = uri
 	f.anchorKey = uri.String()
-	f.updateSaveNameFromSelection()
-	f.updateFooter()
-	f.fileList.refreshSelection()
+	f.selectionChanged()
 }
 
 func (f *fileDialog) SelectMultiple(ids []int) {
@@ -612,9 +610,7 @@ func (f *fileDialog) SelectMultiple(ids []int) {
 	if n := len(ids); n > 0 && ids[n-1] >= 0 && ids[n-1] < len(f.fileList.filtered) {
 		f.anchorKey = f.fileList.filtered[ids[n-1]].String()
 	}
-	f.updateSaveNameFromSelection()
-	f.updateFooter()
-	f.fileList.refreshSelection()
+	f.selectionChanged()
 }
 
 func (f *fileDialog) SelectAll() {
@@ -645,9 +641,7 @@ func (f *fileDialog) ToggleSelection(id int) {
 		f.selected[uri.String()] = uri
 	}
 	f.anchorKey = uri.String()
-	f.updateSaveNameFromSelection()
-	f.updateFooter()
-	f.fileList.refreshSelection()
+	f.selectionChanged()
 }
 
 func (f *fileDialog) ExtendSelection(id int) {
@@ -679,9 +673,7 @@ func (f *fileDialog) ExtendSelection(id int) {
 		f.selected[u.String()] = u
 	}
 
-	f.updateSaveNameFromSelection()
-	f.updateFooter()
-	f.fileList.refreshSelection()
+	f.selectionChanged()
 }
 
 func (f *fileDialog) IsSelected(uri fyne.URI) bool {
@@ -1001,7 +993,8 @@ func (f *fileDialog) makeUI() fyne.CanvasObject {
 	f.footerRow = f.makeFooter()
 
 	// Search
-	f.searchEntry = newTypeSearchEntry()
+	f.searchEntry = newDialogEntry()
+	f.searchEntry.clearOnEscape = true
 	f.searchEntry.OnChanged = func(s string) {
 		if f.header != nil {
 			f.fileList.setSearchHint(f.header.searchFocused && s != "")
@@ -1237,13 +1230,8 @@ func (f *fileDialog) handleConfirmTapped() {
 				return
 			}
 		}
-		if dir := f.dir; dir != nil {
-			f.rememberFolder(dir)
-			f.finish(func() {
-				if f.folderCallback != nil {
-					f.folderCallback(dir, nil)
-				}
-			})
+		if f.dir != nil {
+			f.finishFolder(f.dir)
 		}
 		return
 	case f.isSaveMode():
@@ -1280,7 +1268,7 @@ func (f *fileDialog) handleConfirmTapped() {
 			for _, open := range readers {
 				_ = open.Close()
 			}
-			f.showBanner(fmt.Sprintf(lang.L("Can’t open “%s”: %s"), u.Name(), friendlyFileError(err)), nil)
+			f.showBanner(cantOpenText(u.Name(), friendlyFileError(err)), nil)
 			return
 		}
 		readers = append(readers, r)
@@ -1418,6 +1406,14 @@ func (f *fileDialog) confirmOverwriteDialog(target fyne.URI, confirm func(bool))
 // replaceDialogWidth fits the Replace File? message on two lines for most
 // names.
 const replaceDialogWidth float32 = 440
+
+// selectionChanged updates everything that follows the selection: the save
+// name, the footer and the views' selection highlight.
+func (f *fileDialog) selectionChanged() {
+	f.updateSaveNameFromSelection()
+	f.updateFooter()
+	f.fileList.refreshSelection()
+}
 
 // updateSaveNameFromSelection follows a selection made in a save dialog's
 // listing: a selected file lends its name. A folder does not replace the

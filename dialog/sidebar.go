@@ -5,7 +5,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
 	"github.com/alexballas/refyne/v2/theme"
@@ -73,24 +73,26 @@ func activeRowFor(rows []sidebarRow, u fyne.URI, goos string) int {
 	if u == nil {
 		return -1
 	}
-	fold := func(s string) string {
-		if goos == "windows" {
-			return strings.ToLower(s)
-		}
-		return s
-	}
-	p := fold(u.Path())
+	p := foldPath(u.Path(), goos)
 	best, bestLen := -1, -1
 	for i, r := range rows {
 		if !r.navigable() || r.uri.Scheme() != u.Scheme() || r.uri.Authority() != u.Authority() {
 			continue
 		}
-		root := fold(r.uri.Path())
+		root := foldPath(r.uri.Path(), goos)
 		if n := len(strings.TrimSuffix(root, "/")); n > bestLen && pathWithin(p, root) {
 			best, bestLen = i, n
 		}
 	}
 	return best
+}
+
+// foldPath lowercases p on Windows, where paths compare case-insensitively.
+func foldPath(p, goos string) string {
+	if goos == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
 }
 
 // pathWithin reports whether the slash-separated path p is root or inside

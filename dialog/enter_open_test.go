@@ -43,7 +43,7 @@ func TestEnterDoesNotTriggerOpenWhenFocusIsEntry(t *testing.T) {
 	a := test.NewApp()
 	w := a.NewWindow("Test")
 
-	searchEntry := newTypeSearchEntry()
+	searchEntry := newDialogEntry()
 	w.SetContent(container.NewVBox(searchEntry))
 
 	called := 0

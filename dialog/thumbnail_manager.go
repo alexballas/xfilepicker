@@ -196,12 +196,18 @@ func (m *ThumbnailManager) unqueue(job *thumbJob) {
 	job.queued = false
 }
 
-// drop forgets a queued job entirely; its callbacks will never be called.
-func (m *ThumbnailManager) drop(job *thumbJob) {
-	m.unqueue(job)
+// retire removes job from pending unless a newer job for its path took its
+// place. Call it with reqLock held.
+func (m *ThumbnailManager) retire(job *thumbJob) {
 	if m.pending[job.path] == job {
 		delete(m.pending, job.path)
 	}
+}
+
+// drop forgets a queued job entirely; its callbacks will never be called.
+func (m *ThumbnailManager) drop(job *thumbJob) {
+	m.unqueue(job)
+	m.retire(job)
 }
 
 func (m *ThumbnailManager) cancel(job *thumbJob, id uint64) {
@@ -301,9 +307,7 @@ func (m *ThumbnailManager) wanted(job *thumbJob) bool {
 	if len(job.subs) > 0 {
 		return true
 	}
-	if m.pending[job.path] == job {
-		delete(m.pending, job.path)
-	}
+	m.retire(job)
 	return false
 }
 
@@ -312,9 +316,7 @@ func (m *ThumbnailManager) finish(job *thumbJob, img image.Image) {
 	m.reqLock.Lock()
 	subs := job.subs
 	job.subs = nil
-	if m.pending[job.path] == job {
-		delete(m.pending, job.path)
-	}
+	m.retire(job)
 	m.reqLock.Unlock()
 
 	if img == nil {

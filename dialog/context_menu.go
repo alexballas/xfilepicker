@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/lang"
 )
 
@@ -250,13 +250,24 @@ func countLabel(n int, one, many string) string {
 func (f *fileDialog) chooseFolder(u fyne.URI) {
 	l, err := fsLister(u)
 	if err != nil {
-		f.showBanner(fmt.Sprintf(lang.L("Can’t open “%s”: %s"), u.Name(), friendlyFSError(err)), nil)
+		f.showBanner(cantOpenText(u.Name(), friendlyFSError(err)), nil)
 		return
 	}
+	f.finishFolder(l)
+}
+
+// cantOpenText is the banner for a file or folder that could not be opened.
+func cantOpenText(name, reason string) string {
+	return fmt.Sprintf(lang.L("Can’t open “%s”: %s"), name, reason)
+}
+
+// finishFolder closes a folder dialog with dir as its result, remembering
+// the folder shown for next time.
+func (f *fileDialog) finishFolder(dir fyne.ListableURI) {
 	f.rememberFolder(f.dir)
 	f.finish(func() {
 		if f.folderCallback != nil {
-			f.folderCallback(l, nil)
+			f.folderCallback(dir, nil)
 		}
 	})
 }

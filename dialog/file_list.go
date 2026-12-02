@@ -4,11 +4,12 @@ import (
 	"cmp"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/driver/desktop"
 	"github.com/alexballas/refyne/v2/theme"
@@ -234,27 +235,92 @@ func newFileList(p FilePicker) *fileList {
 	return f
 }
 
-type pageList struct {
-	widget.List
+// viewHooks holds the callbacks and event handlers pageList and pageGridWrap
+// share. List and GridWrap define none of these methods, so they promote.
+type viewHooks struct {
 	onPageKey func(fyne.KeyName, fyne.KeyModifier)
-	// onArrowKey runs before the List moves its cursor for an arrow key; when
+	// onArrowKey runs before the view moves its cursor for an arrow key; when
 	// it reports true the key is consumed and the cursor stays put.
 	onArrowKey func() bool
 	// onKey gets every key first and reports whether it took it.
 	onKey func(*fyne.KeyEvent) bool
 	// onFocusChanged reports keyboard focus arriving and leaving.
 	onFocusChanged func(bool)
-	// onShortcut gets the shortcuts (List handles none itself).
+	// onShortcut gets the shortcuts (the views handle none themselves).
 	onShortcut func(fyne.Shortcut)
 	// onTapped and onTappedSecondary get clicks on the empty space around
-	// the items; the items themselves sit above the list and take theirs.
+	// the items; the items themselves sit above the view and take theirs.
 	onTapped          func(fyne.Position)
 	onTappedSecondary func(fyne.Position)
 	cursorShown       bool
 }
 
+func (h *viewHooks) KeyDown(event *fyne.KeyEvent) {
+	modifiers := currentKeyboardModifiers()
+	if modifiers&cursorModifier == 0 {
+		return
+	}
+	h.handlePageKey(event.Name, modifiers)
+}
+
+func (h *viewHooks) KeyUp(*fyne.KeyEvent) {}
+
+func (h *viewHooks) TypedShortcut(shortcut fyne.Shortcut) {
+	if h.onShortcut != nil {
+		h.onShortcut(shortcut)
+	}
+}
+
+func (h *viewHooks) Tapped(ev *fyne.PointEvent) {
+	if h.onTapped != nil {
+		h.onTapped(ev.Position)
+	}
+}
+
+func (h *viewHooks) TappedSecondary(ev *fyne.PointEvent) {
+	if h.onTappedSecondary != nil {
+		h.onTappedSecondary(ev.Position)
+	}
+}
+
+func (h *viewHooks) handlePageKey(name fyne.KeyName, modifiers fyne.KeyModifier) bool {
+	if name != fyne.KeyPageUp && name != fyne.KeyPageDown {
+		return false
+	}
+	if h.onPageKey != nil {
+		h.onPageKey(name, modifiers)
+	}
+	return true
+}
+
+// focusChanged reports focus to onFocusChanged and, on losing it, hides the
+// view's cursor highlight.
+func (h *viewHooks) focusChanged(on bool, showCursor func(bool)) {
+	if h.onFocusChanged != nil {
+		h.onFocusChanged(on)
+	}
+	if !on {
+		showCursor(false)
+	}
+}
+
+// setCursorShown records whether the view's cursor highlight is on and
+// reports whether that changed.
+func (h *viewHooks) setCursorShown(on bool) bool {
+	if on == h.cursorShown {
+		return false
+	}
+	h.cursorShown = on
+	return true
+}
+
+type pageList struct {
+	widget.List
+	viewHooks
+}
+
 func newPageList(length func() int, createItem func() fyne.CanvasObject, updateItem func(widget.ListItemID, fyne.CanvasObject), onPageKey func(fyne.KeyName, fyne.KeyModifier)) *pageList {
-	l := &pageList{onPageKey: onPageKey}
+	l := &pageList{viewHooks: viewHooks{onPageKey: onPageKey}}
 	l.Length = length
 	l.CreateItem = createItem
 	l.UpdateItem = updateItem
@@ -275,38 +341,17 @@ func (l *pageList) TypedKey(event *fyne.KeyEvent) {
 	withArrowOnlyNavigation(event.Name, &l.OnKeyboardNavigated, func() { l.List.TypedKey(event) })
 }
 
-func (l *pageList) KeyDown(event *fyne.KeyEvent) {
-	modifiers := currentKeyboardModifiers()
-	if modifiers&cursorModifier == 0 {
-		return
-	}
-	l.handlePageKey(event.Name, modifiers)
-}
-
-func (l *pageList) KeyUp(*fyne.KeyEvent) {}
-
 // FocusGained and FocusLost report the focus; the List's own cursor
 // highlight follows through showCursor (see fileList.syncCursorHighlight).
-func (l *pageList) FocusGained() {
-	if l.onFocusChanged != nil {
-		l.onFocusChanged(true)
-	}
-}
-
-func (l *pageList) FocusLost() {
-	if l.onFocusChanged != nil {
-		l.onFocusChanged(false)
-	}
-	l.showCursor(false)
-}
+func (l *pageList) FocusGained() { l.focusChanged(true, l.showCursor) }
+func (l *pageList) FocusLost()   { l.focusChanged(false, l.showCursor) }
 
 // showCursor turns the List's highlight of its cursor item on or off. The
 // List draws it only between its FocusGained and FocusLost.
 func (l *pageList) showCursor(on bool) {
-	if on == l.cursorShown {
+	if !l.setCursorShown(on) {
 		return
 	}
-	l.cursorShown = on
 	if on {
 		l.List.FocusGained()
 	} else {
@@ -314,49 +359,13 @@ func (l *pageList) showCursor(on bool) {
 	}
 }
 
-func (l *pageList) TypedShortcut(shortcut fyne.Shortcut) {
-	if l.onShortcut != nil {
-		l.onShortcut(shortcut)
-	}
-}
-
-func (l *pageList) Tapped(ev *fyne.PointEvent) {
-	if l.onTapped != nil {
-		l.onTapped(ev.Position)
-	}
-}
-
-func (l *pageList) TappedSecondary(ev *fyne.PointEvent) {
-	if l.onTappedSecondary != nil {
-		l.onTappedSecondary(ev.Position)
-	}
-}
-
-func (l *pageList) handlePageKey(name fyne.KeyName, modifiers fyne.KeyModifier) bool {
-	if name != fyne.KeyPageUp && name != fyne.KeyPageDown {
-		return false
-	}
-	if l.onPageKey != nil {
-		l.onPageKey(name, modifiers)
-	}
-	return true
-}
-
 type pageGridWrap struct {
 	widget.GridWrap
-	onPageKey func(fyne.KeyName, fyne.KeyModifier)
-	// The callbacks mirror pageList's.
-	onArrowKey        func() bool
-	onKey             func(*fyne.KeyEvent) bool
-	onFocusChanged    func(bool)
-	onShortcut        func(fyne.Shortcut)
-	onTapped          func(fyne.Position)
-	onTappedSecondary func(fyne.Position)
-	cursorShown       bool
+	viewHooks
 }
 
 func newPageGridWrap(length func() int, createItem func() fyne.CanvasObject, updateItem func(widget.GridWrapItemID, fyne.CanvasObject), onPageKey func(fyne.KeyName, fyne.KeyModifier)) *pageGridWrap {
-	g := &pageGridWrap{onPageKey: onPageKey}
+	g := &pageGridWrap{viewHooks: viewHooks{onPageKey: onPageKey}}
 	g.Length = length
 	g.CreateItem = createItem
 	g.UpdateItem = updateItem
@@ -384,68 +393,19 @@ func (g *pageGridWrap) TypedKey(event *fyne.KeyEvent) {
 	withArrowOnlyNavigation(event.Name, &g.OnKeyboardNavigated, func() { g.GridWrap.TypedKey(event) })
 }
 
-func (g *pageGridWrap) KeyDown(event *fyne.KeyEvent) {
-	modifiers := currentKeyboardModifiers()
-	if modifiers&cursorModifier == 0 {
-		return
-	}
-	g.handlePageKey(event.Name, modifiers)
-}
-
-func (g *pageGridWrap) KeyUp(*fyne.KeyEvent) {}
-
 // FocusGained, FocusLost and showCursor mirror pageList's.
-func (g *pageGridWrap) FocusGained() {
-	if g.onFocusChanged != nil {
-		g.onFocusChanged(true)
-	}
-}
-
-func (g *pageGridWrap) FocusLost() {
-	if g.onFocusChanged != nil {
-		g.onFocusChanged(false)
-	}
-	g.showCursor(false)
-}
+func (g *pageGridWrap) FocusGained() { g.focusChanged(true, g.showCursor) }
+func (g *pageGridWrap) FocusLost()   { g.focusChanged(false, g.showCursor) }
 
 func (g *pageGridWrap) showCursor(on bool) {
-	if on == g.cursorShown {
+	if !g.setCursorShown(on) {
 		return
 	}
-	g.cursorShown = on
 	if on {
 		g.GridWrap.FocusGained()
 	} else {
 		g.GridWrap.FocusLost()
 	}
-}
-
-func (g *pageGridWrap) TypedShortcut(shortcut fyne.Shortcut) {
-	if g.onShortcut != nil {
-		g.onShortcut(shortcut)
-	}
-}
-
-func (g *pageGridWrap) Tapped(ev *fyne.PointEvent) {
-	if g.onTapped != nil {
-		g.onTapped(ev.Position)
-	}
-}
-
-func (g *pageGridWrap) TappedSecondary(ev *fyne.PointEvent) {
-	if g.onTappedSecondary != nil {
-		g.onTappedSecondary(ev.Position)
-	}
-}
-
-func (g *pageGridWrap) handlePageKey(name fyne.KeyName, modifiers fyne.KeyModifier) bool {
-	if name != fyne.KeyPageUp && name != fyne.KeyPageDown {
-		return false
-	}
-	if g.onPageKey != nil {
-		g.onPageKey(name, modifiers)
-	}
-	return true
 }
 
 // withArrowOnlyNavigation runs handle (the embedded widget's TypedKey) with the
@@ -868,7 +828,22 @@ func (f *fileList) wobbleClick(start, end fyne.Position) {
 }
 
 // activeView is the list or the grid, whichever is showing.
-func (f *fileList) activeView() fyne.CanvasObject {
+// fileView is what the file list needs from either of its views.
+type fileView interface {
+	fyne.Focusable
+	fyne.CanvasObject
+	SetHighlight(id int)
+	ScrollToOffset(offset float32)
+	GetScrollOffset() float32
+}
+
+var (
+	_ fileView = (*pageList)(nil)
+	_ fileView = (*pageGridWrap)(nil)
+)
+
+// activeView is the view (grid or list) currently showing.
+func (f *fileList) activeView() fileView {
 	if f.view == GridView {
 		return f.grid
 	}
@@ -943,11 +918,7 @@ func (f *fileList) setKeyboardHighlight(id int) {
 	}
 
 	f.keyboardFocus = id
-	if f.view == GridView {
-		f.grid.SetHighlight(id)
-	} else {
-		f.list.SetHighlight(id)
-	}
+	f.activeView().SetHighlight(id)
 	f.refreshSelection()
 }
 
@@ -975,7 +946,7 @@ func (f *fileList) listPageDelta() int {
 	stepY := itemSize.Height + f.list.Theme().Size(theme.SizeNamePadding)
 
 	rows := rowsPerPage(f.activeViewportHeight(), stepY)
-	return maxInt(1, rows-1)
+	return max(1, rows-1)
 }
 
 func (f *fileList) gridPageDelta() int {
@@ -989,18 +960,15 @@ func (f *fileList) gridPageDelta() int {
 	stepY := itemSize.Height + pad
 
 	rows := rowsPerPage(f.activeViewportHeight(), stepY)
-	return maxInt(1, rows-1) * cols
+	return max(1, rows-1) * cols
 }
 
 func (f *fileList) activeViewportHeight() float32 {
-	if f.view == GridView && f.grid.Size().Height > 0 {
-		return f.grid.Size().Height
-	}
-	if f.view != GridView && f.list.Size().Height > 0 {
-		return f.list.Size().Height
+	if h := f.activeView().Size().Height; h > 0 {
+		return h
 	}
 	if f.content != nil && f.content.Size().Height > 0 {
-		return max32(0, f.content.Size().Height-theme.Padding()*2)
+		return max(0, f.content.Size().Height-theme.Padding()*2)
 	}
 	return 0
 }
@@ -1126,11 +1094,7 @@ func (f *fileList) focusActiveView(c fyne.Canvas) {
 		return
 	}
 
-	if f.view == GridView {
-		c.Focus(f.grid)
-	} else {
-		c.Focus(f.list)
-	}
+	c.Focus(f.activeView())
 }
 
 // focusForKeyboardNav makes the active list/grid the keyboard navigation target
@@ -1142,15 +1106,8 @@ func (f *fileList) focusForKeyboardNav(c fyne.Canvas, id int) {
 		return
 	}
 
-	var target fyne.Focusable
-	if f.view == GridView {
-		f.grid.SetHighlight(id)
-		target = f.grid
-	} else {
-		f.list.SetHighlight(id)
-		target = f.list
-	}
-
+	target := f.activeView()
+	target.SetHighlight(id)
 	if id >= 0 && id < len(f.filtered) {
 		f.keyboardFocus = id
 	}
@@ -1169,11 +1126,7 @@ func (f *fileList) focusForKeyboardNavPreserveScroll(c fyne.Canvas, id int) {
 }
 
 func (f *fileList) restoreScrollOffset(offset float32) {
-	if f.view == GridView {
-		f.grid.ScrollToOffset(offset)
-		return
-	}
-	f.list.ScrollToOffset(offset)
+	f.activeView().ScrollToOffset(offset)
 }
 
 func (f *fileList) onResize() {
@@ -1431,13 +1384,7 @@ func compareEntries(a, b *fileEntry, order FileSortOrder) int {
 // when the items, the view or the zoom change; selection and cursor changes
 // only need refreshSelection.
 func (f *fileList) refresh() {
-	var target fyne.CanvasObject
-	if f.view == GridView {
-		target = f.grid
-	} else {
-		target = f.list
-	}
-
+	var target fyne.CanvasObject = f.activeView()
 	inner := target
 	if f.picker.IsMultiSelect() {
 		f.overlay.content = target
@@ -1466,13 +1413,6 @@ func isPadded(o fyne.CanvasObject, inner fyne.CanvasObject) bool {
 		return len(p.Objects) > 0 && p.Objects[0] == inner
 	}
 	return false
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func (f *fileList) getItemSize() fyne.Size {
@@ -1803,7 +1743,7 @@ func (f *fileList) updateDragSelection() {
 	}
 
 	// Optimization: check if selection actually changed
-	if sameSelection(f.lastDragSelection, ids) {
+	if slices.Equal(f.lastDragSelection, ids) {
 		return
 	}
 	f.lastDragSelection = ids
@@ -1839,10 +1779,7 @@ func (f *fileList) onSelectionEnd() {
 }
 
 func (f *fileList) currentScrollOffset() float32 {
-	if f.view == GridView {
-		return f.grid.GetScrollOffset()
-	}
-	return f.list.GetScrollOffset()
+	return f.activeView().GetScrollOffset()
 }
 
 func (f *fileList) maxScrollOffset() float32 {
@@ -1855,27 +1792,16 @@ func (f *fileList) maxScrollOffset() float32 {
 		pad := f.grid.Theme().Size(theme.SizeNamePadding)
 		stepY := itemSize.Height + pad
 
-		cols := f.grid.ColumnCount()
-		if cols < 1 {
-			cols = 1
-		}
+		cols := max(1, f.grid.ColumnCount())
 		rows := (len(f.filtered) + cols - 1) / cols
 		total := float32(rows) * stepY
-		max := total - f.grid.Size().Height
-		if max < 0 {
-			return 0
-		}
-		return max
+		return max(0, total-f.grid.Size().Height)
 	}
 
 	pad := f.list.Theme().Size(theme.SizeNamePadding)
 	stepY := itemSize.Height + pad
 	total := float32(len(f.filtered)) * stepY
-	max := total - f.list.Size().Height
-	if max < 0 {
-		return 0
-	}
-	return max
+	return max(0, total-f.list.Size().Height)
 }
 
 func (f *fileList) updateAutoScroll() {
@@ -2011,30 +1937,9 @@ func autoScrollDistance(velocity float32, elapsed time.Duration) float32 {
 	return velocity * float32(elapsed.Seconds())
 }
 
-func max32(a, b float32) float32 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 func abs32(v float32) float32 {
 	if v < 0 {
 		return -v
 	}
 	return v
-}
-
-func sameSelection(a, b []int) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	// ids are appended in order in loop, so they should be sorted if grid traversal is consistent.
-	// Our traversal (row/col or linear) produces sorted indices.
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

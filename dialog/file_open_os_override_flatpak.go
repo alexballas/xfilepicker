@@ -79,35 +79,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 		}
 
 		go func() {
-			uris, err := filechooser.SaveFile(windowHandle, title, options)
-			if err != nil {
-				deliver(func() {
-					if f.saveCallback != nil {
-						f.saveCallback(nil, err)
-					}
-				})
-				return
-			}
-			if len(uris) == 0 {
-				deliver(func() {
-					if f.saveCallback != nil {
-						f.saveCallback(nil, nil)
-					}
-				})
-				return
-			}
-
-			uri, err := storage.ParseURI(uris[0])
-			if err != nil {
-				deliver(func() {
-					if f.saveCallback != nil {
-						f.saveCallback(nil, err)
-					}
-				})
-				return
-			}
-
-			writer, err := storage.Writer(uri)
+			writer, err := portalSave(windowHandle, title, options)
 			deliver(func() {
 				if f.saveCallback != nil {
 					f.saveCallback(writer, err)
@@ -137,45 +109,14 @@ func fileOpenOSOverride(f *fileDialog) bool {
 		title = f.titleOverride
 	}
 
+	folder := f.isFolderMode()
 	go func() {
 		uris, err := filechooser.OpenFile(windowHandle, title, options)
-		if err != nil {
-			deliver(func() {
-				if f.isFolderMode() {
-					if f.folderCallback != nil {
-						f.folderCallback(nil, err)
-					}
-					return
-				}
-				if f.callback != nil {
-					f.callback(nil, err)
-				}
-			})
-			return
-		}
-		if len(uris) == 0 {
-			deliver(func() {
-				if f.isFolderMode() {
-					if f.folderCallback != nil {
-						f.folderCallback(nil, nil)
-					}
-					return
-				}
-				if f.callback != nil {
-					f.callback(nil, nil)
-				}
-			})
-			return
-		}
-
-		if f.isFolderMode() {
-			uri, parseErr := storage.ParseURI(uris[0])
-			if parseErr != nil {
-				err = parseErr
-			}
+		picked := err == nil && len(uris) > 0
+		if folder {
 			var dir fyne.ListableURI
-			if err == nil {
-				dir, err = storage.ListerForURI(resolveDocPortalURI(uri))
+			if picked {
+				dir, err = portalFolder(uris[0])
 			}
 			deliver(func() {
 				if f.folderCallback != nil {
@@ -184,29 +125,10 @@ func fileOpenOSOverride(f *fileDialog) bool {
 			})
 			return
 		}
-
-		readers := make([]fyne.URIReadCloser, 0, len(uris))
-		for _, raw := range uris {
-			uri, parseErr := storage.ParseURI(raw)
-			if parseErr != nil {
-				err = parseErr
-				break
-			}
-			r, openErr := storage.Reader(resolveDocPortalURI(uri))
-			if openErr != nil {
-				err = openErr
-				break
-			}
-			readers = append(readers, r)
+		var readers []fyne.URIReadCloser
+		if picked {
+			readers, err = portalReaders(uris)
 		}
-
-		if err != nil {
-			for _, r := range readers {
-				_ = r.Close()
-			}
-			readers = nil
-		}
-
 		deliver(func() {
 			if f.callback != nil {
 				f.callback(readers, err)
@@ -215,6 +137,50 @@ func fileOpenOSOverride(f *fileDialog) bool {
 	}()
 
 	return true
+}
+
+// portalSave asks the portal for a save location and opens it for writing.
+// A cancelled request returns nil and no error.
+func portalSave(windowHandle, title string, options *filechooser.SaveFileOptions) (fyne.URIWriteCloser, error) {
+	uris, err := filechooser.SaveFile(windowHandle, title, options)
+	if err != nil || len(uris) == 0 {
+		return nil, err
+	}
+	uri, err := storage.ParseURI(uris[0])
+	if err != nil {
+		return nil, err
+	}
+	return storage.Writer(uri)
+}
+
+// portalFolder turns the folder the portal returned into a lister.
+func portalFolder(raw string) (fyne.ListableURI, error) {
+	uri, err := storage.ParseURI(raw)
+	if err != nil {
+		return nil, err
+	}
+	return storage.ListerForURI(resolveDocPortalURI(uri))
+}
+
+// portalReaders opens every file the portal returned. If one fails, those
+// already open are closed and only the error is returned.
+func portalReaders(uris []string) ([]fyne.URIReadCloser, error) {
+	readers := make([]fyne.URIReadCloser, 0, len(uris))
+	for _, raw := range uris {
+		uri, err := storage.ParseURI(raw)
+		if err == nil {
+			var r fyne.URIReadCloser
+			if r, err = storage.Reader(resolveDocPortalURI(uri)); err == nil {
+				readers = append(readers, r)
+				continue
+			}
+		}
+		for _, r := range readers {
+			_ = r.Close()
+		}
+		return nil, err
+	}
+	return readers, nil
 }
 
 func windowHandleForPortal(window fyne.Window) string {

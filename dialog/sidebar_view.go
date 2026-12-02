@@ -175,7 +175,7 @@ func (l *sidebarList) scrollToRow(id int) {
 	pad := theme.Padding()
 	switch {
 	case top < off:
-		l.scroll.ScrollToOffset(fyne.NewPos(0, fyne.Max(0, top-pad)))
+		l.scroll.ScrollToOffset(fyne.NewPos(0, max(0, top-pad)))
 	case bottom > off+view && view > 0:
 		l.scroll.ScrollToOffset(fyne.NewPos(0, bottom-view+pad))
 	}
@@ -314,7 +314,7 @@ func currentSidebarMetrics() sidebarMetrics {
 	return sidebarMetrics{
 		inset:      pad * 1.5,
 		top:        pad,
-		rowH:       fyne.Max(theme.IconInlineSize(), textLineHeight()) + inner*1.5,
+		rowH:       max(theme.IconInlineSize(), textLineHeight()) + inner*1.5,
 		gap:        pad / 2,
 		headerH:    sidebarHeaderTextSize().Height + inner,
 		sectionGap: inner,

@@ -616,7 +616,7 @@ func (i *fileItem) layoutDecorations(size fyne.Size) {
 	i.focusRing.Resize(size.SubtractWidthHeight(inset*2, inset*2))
 
 	// The check badge sits in the cell's top-leading corner, clear of the icon.
-	side := max32(14, 18*i.zoomScale())
+	side := max(14, 18*i.zoomScale())
 	corner := theme.Padding() * 1.5
 	i.check.Move(fyne.NewPos(corner, corner))
 	i.check.Resize(fyne.NewSquareSize(side))
@@ -876,7 +876,7 @@ func (r *fileItemRenderer) Layout(size fyne.Size) {
 		// Size the label using the available height so the last line (extension)
 		// never gets clipped due to rounding/padding differences.
 		labelY := iconPos.Y + iconSize.Height + theme.Padding()
-		labelH := max32(size.Height-labelY-theme.Padding(), 0)
+		labelH := max(size.Height-labelY-theme.Padding(), 0)
 		i.labelBox.Resize(fyne.NewSize(size.Width, labelH))
 		i.labelBox.Move(fyne.NewPos(0, labelY))
 		for _, t := range i.meta {
@@ -898,7 +898,7 @@ func (r *fileItemRenderer) Layout(size fyne.Size) {
 	labelX := iconPos.X + iconSize.Width + theme.Padding()
 	// The label insets its text, so its box may reach into the column gap
 	// while the text stops at the column edge.
-	labelW := max32(cols.nameW-labelX+theme.InnerPadding(), 0)
+	labelW := max(cols.nameW-labelX+theme.InnerPadding(), 0)
 	i.labelBox.Resize(fyne.NewSize(labelW, labelH))
 	i.labelBox.Move(fyne.NewPos(labelX, (size.Height-labelH)/2))
 
