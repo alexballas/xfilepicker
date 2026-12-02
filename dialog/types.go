@@ -1,7 +1,7 @@
 package dialog
 
 import (
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	fdialog "github.com/alexballas/refyne/v2/dialog"
 	"github.com/alexballas/refyne/v2/storage"
 )
@@ -11,7 +11,9 @@ import (
 type ViewLayout int
 
 const (
-	defaultView ViewLayout = iota
+	// 0 is no view: ListView and GridView keep the values saved in
+	// preferences.
+	_ ViewLayout = iota
 	// ListView lists files in a vertical list
 	ListView
 	// GridView lists files in a grid
@@ -64,7 +66,9 @@ type FileDialog interface {
 	SetRememberLocation(remember bool)
 }
 
-// FilePicker is the main interface for the file dialog logic
+// FilePicker is the dialog's control interface: what the file list calls,
+// plus the setters host apps reach through it. FileDialog is the
+// documented way to configure a dialog.
 type FilePicker interface {
 	SetLocation(dir fyne.ListableURI)
 	Refresh()

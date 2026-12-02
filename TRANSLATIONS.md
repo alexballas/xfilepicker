@@ -15,7 +15,7 @@ These keys are typically handled by the refyne toolkit if provided in your `tran
 ## Custom Extension Keys
 These are specifically used by the xfilepicker extension.
 
-- `Open File`, `Open Files`, `Choose Folder`, `Save File`: Dialog title at the left of the header (hidden in narrow dialogs). `Choose Folder` is also the confirm button of a folder dialog.
+- `Open File`, `Open Files`, `Choose Folder`, `Save File`: Dialog title at the left of the header (hidden in narrow dialogs), and the title of the Flatpak portal's window. `Choose Folder` is also the confirm button of a folder dialog.
 - `Back`: Tooltip of the Back button.
 - `Forward`: Tooltip of the Forward button.
 - `Parent Folder`: Tooltip of the Up button.
@@ -101,7 +101,7 @@ These are specifically used by the xfilepicker extension.
 - `Select All`: Item of the same menu, in dialogs that choose several files.
 - `Copy Location`: Item of the same menu; copies the current folder's path.
 - `Hidden files shown`, `Hidden files hidden`: Brief confirmation after toggling hidden files from the keyboard.
-- `File`: Kind of a file without an extension (Makefile, .bashrc); also used by the Flatpak portal's title ("Open File"; `Folder` gives "Open Folder").
+- `File`: Kind of a file without an extension (Makefile, .bashrc).
 
 ### Footer (status bar)
 - `1 item`, `%d items`: How many items the folder shows when nothing is selected.

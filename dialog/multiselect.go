@@ -42,7 +42,6 @@ func NewFileOpen(callback func(readers []fyne.URIReadCloser, err error), parent 
 	d.mode = openDialogModeFile
 	d.callback = callback
 	d.allowMultiple = allowMultiple
-	d.loadPrefs()
 	return d
 }
 
@@ -57,8 +56,6 @@ func NewFileSave(callback func(writer fyne.URIWriteCloser, err error), parent fy
 	d := newDialogBase(parent)
 	d.mode = openDialogModeSave
 	d.saveCallback = callback
-	d.allowMultiple = false
-	d.loadPrefs()
 	return d
 }
 
@@ -73,22 +70,16 @@ func NewFolderOpen(callback func(dir fyne.ListableURI, err error), parent fyne.W
 	d := newDialogBase(parent)
 	d.mode = openDialogModeFolder
 	d.folderCallback = callback
-	d.allowMultiple = false
-	d.loadPrefs()
 	return d
 }
 
 func newDialogBase(parent fyne.Window) *fileDialog {
 	d := &fileDialog{
-		parent:       parent,
-		selected:     make(map[string]fyne.URI),
-		dir:          effectiveStartingDir(),
-		view:         defaultView, // Will be loaded from prefs
-		zoomLevel:    defaultZoomLevelIndex,
-		sortOrder:    SortNameAsc,
-		foldersFirst: true,
+		parent:   parent,
+		selected: make(map[string]fyne.URI),
+		dir:      effectiveStartingDir(),
 	}
-	d.confirmOverwrite = d.confirmOverwriteDialog
+	d.loadPrefs()
 	return d
 }
 
@@ -221,7 +212,9 @@ type fileDialog struct {
 
 	mode openDialogMode
 
-	defaultSaveName  string
+	defaultSaveName string
+	// confirmOverwrite replaces the Replace File? question in tests; nil
+	// asks with confirmOverwriteDialog.
 	confirmOverwrite func(target fyne.URI, confirm func(bool))
 	desiredSize      fyne.Size
 }
@@ -743,8 +736,10 @@ func (f *fileDialog) pruneSelectionToVisible() {
 	}
 }
 
+// OpenSelection presses the confirm button, as a double-click does; nothing
+// happens while it is disabled.
 func (f *fileDialog) OpenSelection() {
-	f.open.OnTapped()
+	f.confirm()
 }
 
 func (f *fileDialog) CopyPath(uri fyne.URI) {
@@ -902,8 +897,9 @@ func (f *fileDialog) confirmFromKeyboard() {
 		return
 	}
 
-	if f.open != nil && !f.open.Disabled() && (f.isSaveMode() || len(f.selected) > 0) {
-		f.open.OnTapped()
+	// Return needs a selection even if the button was left enabled.
+	if f.isSaveMode() || len(f.selected) > 0 {
+		f.confirm()
 	}
 }
 

@@ -223,17 +223,6 @@ func (m *ThumbnailManager) cancel(job *thumbJob, id uint64) {
 	}
 }
 
-// CancelPending drops every queued request, whoever made it: their callbacks
-// are never called. Jobs already being worked on finish. The dialogs do not
-// use it; they cancel their own requests.
-func (m *ThumbnailManager) CancelPending() {
-	m.reqLock.Lock()
-	defer m.reqLock.Unlock()
-	for len(m.stack) > 0 {
-		m.drop(m.stack[len(m.stack)-1])
-	}
-}
-
 // next blocks until a job is queued and takes the newest one.
 func (m *ThumbnailManager) next() *thumbJob {
 	m.reqLock.Lock()
@@ -367,6 +356,9 @@ func newThumbnailImage(img image.Image) *canvas.Image {
 
 // LoadMemoryOnly retrieves a thumbnail from memory cache only.
 // Returns nil if not in memory.
+//
+// Deprecated: use Request, which answers from memory synchronously and
+// can be cancelled.
 func (m *ThumbnailManager) LoadMemoryOnly(path string) *canvas.Image {
 	if img := m.memory.newest(path); img != nil {
 		return newThumbnailImage(img)
@@ -377,6 +369,8 @@ func (m *ThumbnailManager) LoadMemoryOnly(path string) *canvas.Image {
 // LoadCached retrieves a thumbnail from memory or disk cache without generating
 // one on miss. The callback is only called on cache hit, before LoadCached
 // returns. It reads the disk, so call it off the UI thread.
+//
+// Deprecated: use Request, which checks the disk cache on a worker.
 func (m *ThumbnailManager) LoadCached(uri fyne.URI, callback func(*canvas.Image)) {
 	path, ok := supportedThumbnailPath(uri)
 	if !ok {
@@ -405,12 +399,6 @@ func (m *ThumbnailManager) Load(uri fyne.URI, callback func(*canvas.Image)) {
 		callback(newThumbnailImage(img))
 	})
 }
-
-// PrewarmDirectory used to preload disk thumbnails into memory.
-//
-// Deprecated: the memory LRU and the workers' inline disk lookup make cached
-// thumbnails appear without prewarming; this is a no-op.
-func (m *ThumbnailManager) PrewarmDirectory(uris []fyne.URI) {}
 
 func supportedThumbnailPath(uri fyne.URI) (string, bool) {
 	if uri == nil || uri.Scheme() != "file" {

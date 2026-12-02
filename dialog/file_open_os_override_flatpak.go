@@ -9,7 +9,7 @@ import (
 
 	"github.com/alexballas/portal"
 	"github.com/alexballas/portal/filechooser"
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/driver"
 	"github.com/alexballas/refyne/v2/lang"
 	"github.com/alexballas/refyne/v2/storage"
@@ -73,10 +73,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 		}
 		options.Filters, options.CurrentFilter = convertFilterForPortal(f.extensionFilter)
 		windowHandle := windowHandleForPortal(f.parent)
-		title := lang.L("Save File")
-		if f.titleOverride != "" {
-			title = f.titleOverride
-		}
+		title := f.titleText()
 
 		go func() {
 			writer, err := portalSave(windowHandle, title, options)
@@ -100,14 +97,7 @@ func fileOpenOSOverride(f *fileDialog) bool {
 
 	options.Filters, options.CurrentFilter = convertFilterForPortal(f.extensionFilter)
 	windowHandle := windowHandleForPortal(f.parent)
-	titleNoun := lang.L("File")
-	if f.isFolderMode() {
-		titleNoun = lang.L("Folder")
-	}
-	title := lang.L("Open") + " " + titleNoun
-	if f.titleOverride != "" {
-		title = f.titleOverride
-	}
+	title := f.titleText()
 
 	folder := f.isFolderMode()
 	go func() {

@@ -516,9 +516,11 @@ func TestThumbnailRequest_FastScrollKeepsQueueBounded(t *testing.T) {
 			t.Fatalf("pending = %d after %d requests, want <= %d", n, i+1, visible+1)
 		}
 	}
-	m.CancelPending()
+	for _, cancel := range cells {
+		cancel()
+	}
 	if n := m.pendingCount(); n != 1 {
-		t.Fatalf("pending after CancelPending = %d, want only the running job", n)
+		t.Fatalf("pending after cancelling every cell = %d, want only the running job", n)
 	}
 	close(d.release)
 	waitIdle(t, m)
