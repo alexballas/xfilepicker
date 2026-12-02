@@ -44,7 +44,7 @@ func volumeCandidates(paths []string) []placeCandidate {
 	out := make([]placeCandidate, 0, len(clean))
 	for _, p := range clean {
 		name := filepath.Base(p)
-		if name == "." || name == string(filepath.Separator) {
+		if name == string(filepath.Separator) {
 			name = p
 		}
 		out = append(out, placeCandidate{

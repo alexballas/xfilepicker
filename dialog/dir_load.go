@@ -10,12 +10,8 @@ import (
 	"github.com/alexballas/refyne/v2/theme"
 )
 
-// syncDirLoads makes loadDir list and commit inline instead of on a goroutine.
-// Tests set it (see TestMain) so they stay deterministic.
-var syncDirLoads bool
-
-// startAsync runs a background listing; tests replace it to choose the order
-// in which asynchronous loads complete.
+// startAsync runs a background listing; tests replace it to run listings
+// inline (see TestMain) or to choose the order in which they complete.
 var startAsync = func(fn func()) { go fn() }
 
 // loadingIndicatorDelay keeps fast listings from flashing the loading state.
@@ -83,12 +79,6 @@ func (f *fileDialog) loadDir(dir fyne.URI, req loadRequest) {
 		showHidden:  f.showHidden,
 		foldersOnly: f.isFolderMode(),
 		filter:      f.activeFilter(),
-	}
-
-	if syncDirLoads {
-		snap, err := listDirectory(dir, opts)
-		f.finishLoad(gen, dir, req, snap, err)
-		return
 	}
 
 	f.startLoadingIndicator(gen)

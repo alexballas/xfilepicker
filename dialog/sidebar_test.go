@@ -730,9 +730,8 @@ func TestSidebar_RowsArrivingDuringAPickKeepItsMark(t *testing.T) {
 	// Hold the listing, as a slow folder would.
 	var pending []func()
 	origStart := startAsync
-	syncDirLoads = false
 	startAsync = func(fn func()) { pending = append(pending, fn) }
-	t.Cleanup(func() { syncDirLoads, startAsync = true, origStart })
+	t.Cleanup(func() { startAsync = origStart })
 
 	test.Tap(l.items[rowIndex(t, l.rows, "Pictures")].(*sidebarItem))
 	d.sidebar.refresh() // the background lookup lands meanwhile

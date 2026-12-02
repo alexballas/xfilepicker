@@ -33,8 +33,8 @@ func stampOf(path string, info os.FileInfo) thumbStamp {
 
 // thumbLRU is the in-memory thumbnail cache: a byte-bounded LRU keyed by file
 // version, with a secondary index from path to its newest version so callers
-// without file metadata (LoadMemoryOnly) still get a synchronous hit. The
-// zero value is ready to use.
+// without file metadata (Request, and cells whose entry has no stat) still
+// get a synchronous hit. The zero value is ready to use.
 type thumbLRU struct {
 	mu     sync.Mutex
 	order  list.List // *thumbEntry, most recently used first

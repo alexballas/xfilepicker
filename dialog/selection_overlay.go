@@ -2,7 +2,6 @@ package dialog
 
 import (
 	"image/color"
-	"math"
 
 	"github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
@@ -28,13 +27,12 @@ type selectionOverlay struct {
 	// onClick gets a gesture that never left the dead zone, as a click at
 	// start released at end: refyne delivers no Tapped once a drag began.
 	onClick func(start, end fyne.Position)
-
-	debugRects []fyne.CanvasObject
 }
 
-func newSelectionOverlay(content fyne.CanvasObject, onChanged func(start, cur fyne.Position), onEnd func()) *selectionOverlay {
+// newSelectionOverlay makes the overlay; the file list sets its content when
+// it switches views.
+func newSelectionOverlay(onChanged func(start, cur fyne.Position), onEnd func()) *selectionOverlay {
 	s := &selectionOverlay{
-		content:   content,
 		rect:      canvas.NewRectangle(color.Transparent),
 		onChanged: onChanged,
 		onEnd:     onEnd,
@@ -49,11 +47,6 @@ func newSelectionOverlay(content fyne.CanvasObject, onChanged func(start, cur fy
 	s.rect.Hide()
 	s.ExtendBaseWidget(s)
 	return s
-}
-
-func (s *selectionOverlay) setDebugRects(rects []fyne.CanvasObject) {
-	s.debugRects = rects
-	s.Refresh()
 }
 
 func (s *selectionOverlay) CreateRenderer() fyne.WidgetRenderer {
@@ -109,11 +102,12 @@ func (s *selectionOverlay) DragEnd() {
 }
 
 func (s *selectionOverlay) rectCoords() (fyne.Position, fyne.Position) {
-	x1 := math.Min(float64(s.startPos.X), float64(s.curPos.X))
-	y1 := math.Min(float64(s.startPos.Y), float64(s.curPos.Y))
-	x2 := math.Max(float64(s.startPos.X), float64(s.curPos.X))
-	y2 := math.Max(float64(s.startPos.Y), float64(s.curPos.Y))
-	return fyne.NewPos(float32(x1), float32(y1)), fyne.NewPos(float32(x2), float32(y2))
+	return marqueeCorners(s.startPos, s.curPos)
+}
+
+// marqueeCorners orders two drag points into top-left and bottom-right.
+func marqueeCorners(a, b fyne.Position) (fyne.Position, fyne.Position) {
+	return fyne.NewPos(min(a.X, b.X), min(a.Y, b.Y)), fyne.NewPos(max(a.X, b.X), max(a.Y, b.Y))
 }
 
 func (s *selectionOverlay) refreshRect() {
@@ -129,39 +123,6 @@ func (s *selectionOverlay) setStartPos(start fyne.Position) {
 		s.rect.Refresh()
 	}
 }
-
-// Ensure overlay passes Tapped events to children if needed, but Draggable usually coexists well.
-// If we need to pass Tapped, we rely on refyne's event bubbling.
-// However, since we wrap the content, the content is a child.
-// refyne widgets don't automatically forward events to children if the parent handles them?
-// Actually, `Dragged` is distinct.
-// But if `selectionOverlay` is the top-level widget, does it block interaction?
-// `BaseWidget` doesn't block by default unless it implements the interface.
-// `selectionOverlay` implements `Draggable`.
-// It does NOT implement `Tappable`. So taps should go through to children (if hit test passes).
-// But wait, the renderer puts `s.rect` *after* `s.content`?
-// If `s.rect` is hidden, it shouldn't block.
-// If `s.rect` is shown, it might block, but we are dragging anyway.
-
-// The issue might be that `s.content` is managed by the renderer.
-// The `selectionOverlay` widget receives the events because it "is" the container.
-// If we want the children to receive Taps, we need to make sure the overlay doesn't swallow them.
-// By NOT implementing Tapped, we allow refyne to find the child under the cursor that Implement Tapped.
-
-// Important: If we wrap `container.NewScroll`, the scroll might handle Drag.
-// If the Scroll container handles Drag (for scrolling), it might conflict with our selection drag.
-// Standard `container.Scroll` handles Drag for panning on mobile, but on desktop it's usually scrollbar or wheel.
-// On desktop, `Scroll` does NOT implement `Draggable` generally?
-// Actually `Scroll` (widget) might. `container.Scroll` is a container.
-// Let's verify if `Drag` conflicts with Scroll.
-// Usually, we want:
-// - Click on item -> Select item
-// - Drag on background -> Rectangle Select
-// - Drag on item -> Drag and drop (future) or Rectangle Select?
-// Native file pickers: Drag starting on item usually starts a D&D operation. Drag starting on empty space starts Rectangle.
-// Current implementation doesn't support D&D of files yet. So Drag on item can also be Rectangle Select for now, OR we ignore it.
-// If I implement Drag on the Overlay, and the Item does NOT implement Drag, the Overlay gets it.
-// Good.
 
 type selectionOverlayRenderer struct {
 	s *selectionOverlay
@@ -179,20 +140,13 @@ func (r *selectionOverlayRenderer) MinSize() fyne.Size {
 func (r *selectionOverlayRenderer) Refresh() {
 	// Avoid cascading refreshes into the file list on every popup refresh.
 	// The content should refresh itself when it changes.
-	for _, obj := range r.s.debugRects {
-		obj.Refresh()
-	}
 	r.s.rect.Refresh()
 }
 
 func (r *selectionOverlayRenderer) Objects() []fyne.CanvasObject {
-	objs := []fyne.CanvasObject{r.s.content}
-	objs = append(objs, r.s.debugRects...)
-	objs = append(objs, r.s.rect)
-	return objs
+	return []fyne.CanvasObject{r.s.content, r.s.rect}
 }
 
 func (r *selectionOverlayRenderer) Destroy() {}
 
-// Custom timer wrapper for potential double-click logic if needed, but unnecessary here.
 var _ fyne.Draggable = (*selectionOverlay)(nil)

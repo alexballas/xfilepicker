@@ -417,10 +417,6 @@ func (f *fileDialog) Resize(size fyne.Size) {
 	f.DismissMenu()
 }
 
-func (f *fileDialog) Position() fyne.Position {
-	return fyne.NewPos(0, 0)
-}
-
 // FilePicker Interface Implementation
 
 func (f *fileDialog) SetLocation(dir fyne.ListableURI) {
@@ -994,7 +990,7 @@ func (f *fileDialog) focusCanvas() fyne.Canvas {
 
 func (f *fileDialog) makeUI() fyne.CanvasObject {
 	// Init sub-components
-	f.tips = newTooltips(nil)
+	f.tips = newTooltips()
 	f.sidebar = newSidebar(f)
 	f.fileList = newFileList(f)
 
@@ -1556,7 +1552,7 @@ func isHidden(file fyne.URI) bool {
 		return false
 	}
 	name := filepath.Base(file.Path())
-	return name == "" || name[0] == '.'
+	return name[0] == '.'
 }
 
 func effectiveStartingDir() fyne.ListableURI {

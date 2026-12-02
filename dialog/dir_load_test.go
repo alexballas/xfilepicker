@@ -57,9 +57,8 @@ func TestLoadDir_AsyncLastNavigationWins(t *testing.T) {
 	// them out of order: the first result arrives late, as from a slow mount.
 	var pending []func()
 	origStart := startAsync
-	syncDirLoads = false
 	startAsync = func(fn func()) { pending = append(pending, fn) }
-	t.Cleanup(func() { syncDirLoads, startAsync = true, origStart })
+	t.Cleanup(func() { startAsync = origStart })
 
 	var committed []string
 	d.loadDir(first, loadRequest{kind: loadNavigate, onCommitted: func() { committed = append(committed, "first") }})
@@ -420,9 +419,8 @@ func TestShow_ResumesNavigationStillInFlight(t *testing.T) {
 
 	var pending []func()
 	origStart := startAsync
-	syncDirLoads = false
 	startAsync = func(fn func()) { pending = append(pending, fn) }
-	t.Cleanup(func() { syncDirLoads, startAsync = true, origStart })
+	t.Cleanup(func() { startAsync = origStart })
 
 	// MinSize builds the UI, so this SetLocation starts a real (async) load
 	// that has not finished when Show runs.
@@ -475,9 +473,8 @@ func TestReloadDuringNavigation_KeepsNavigating(t *testing.T) {
 
 	var pending []func()
 	origStart := startAsync
-	syncDirLoads = false
 	startAsync = func(fn func()) { pending = append(pending, fn) }
-	t.Cleanup(func() { syncDirLoads, startAsync = true, origStart })
+	t.Cleanup(func() { startAsync = origStart })
 
 	d.SetLocation(listerFor(t, filepath.Join(root, "target")))
 	// Toggling hidden files while the target is still listing must not

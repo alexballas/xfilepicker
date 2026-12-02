@@ -130,6 +130,9 @@ func TestPlatformFiles_DeclareEachHookOnce(t *testing.T) {
 		{"ios", "arm64"}, {"android", "arm64"}, {"js", "wasm"},
 	} {
 		for _, cgo := range []bool{false, true} {
+			if target[0] == "darwin" && !cgo {
+				continue // refyne itself needs cgo on macOS
+			}
 			ctx := build.Default
 			ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = target[0], target[1], cgo
 			pkg, err := ctx.ImportDir(".", 0)

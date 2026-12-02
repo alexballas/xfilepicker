@@ -208,10 +208,6 @@ func (f *fileDialog) goToLocation(text string, confirm bool) {
 		}
 		f.finishLocation(target, p, confirm)
 	}
-	if syncDirLoads {
-		finish(probeLocation(target))
-		return
-	}
 	startAsync(func() {
 		p := probeLocation(target)
 		fyne.Do(func() { finish(p) })

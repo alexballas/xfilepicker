@@ -8,8 +8,8 @@ import (
 func TestMain(m *testing.M) {
 	// List folders and look up the sidebar's locations inline, so tests can
 	// assert on them right after a navigation or Show. Tests of the
-	// asynchronous paths switch this off themselves.
-	syncDirLoads = true
+	// asynchronous paths replace startAsync themselves.
+	startAsync = func(fn func()) { fn() }
 	startSidebarProbe = func(fn func()) { fn() }
 
 	// Keep the thumbnail disk cache out of the user's real cache folder

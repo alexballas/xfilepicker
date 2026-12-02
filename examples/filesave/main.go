@@ -19,7 +19,6 @@ func main() {
 	w := a.NewWindow("File Save Dialog Example")
 
 	label := widget.NewLabel("No file saved yet")
-	dialog.SetFFmpegPath("ffmpeg")
 
 	saveFile := func(prefix string, writer fyne.URIWriteCloser, err error) {
 		if err != nil {

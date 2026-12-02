@@ -57,8 +57,8 @@ type tooltips struct {
 	calloutAnchor fyne.CanvasObject
 }
 
-func newTooltips(root fyne.CanvasObject) *tooltips {
-	t := &tooltips{root: root, tip: newBubble(false), callout: newBubble(true), toast: newBubble(false)}
+func newTooltips() *tooltips {
+	t := &tooltips{tip: newBubble(false), callout: newBubble(true), toast: newBubble(false)}
 	t.layer = container.NewWithoutLayout(t.tip.objects()...)
 	t.layer.Objects = append(t.layer.Objects, t.callout.objects()...)
 	t.layer.Objects = append(t.layer.Objects, t.toast.objects()...)

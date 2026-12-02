@@ -22,8 +22,10 @@ func main() {
 	dialog.SetFFmpegPath("ffmpeg")
 	label := widget.NewLabel("No files selected")
 
-	btnMulti := widget.NewButton("Open Multiple Files", func() {
-		dialog.ShowFileOpen(func(readers []fyne.URIReadCloser, err error) {
+	// onOpen reports errors and cancels on the label, closes the readers and
+	// hands their names to describe for the success message.
+	onOpen := func(describe func(names []string) string) func([]fyne.URIReadCloser, error) {
+		return func(readers []fyne.URIReadCloser, err error) {
 			if err != nil {
 				label.SetText("Error: " + err.Error())
 				return
@@ -32,73 +34,43 @@ func main() {
 				label.SetText("Cancelled")
 				return
 			}
-
 			var names []string
 			for _, r := range readers {
 				names = append(names, r.URI().Name())
 				r.Close()
 			}
-			label.SetText("Selected (Multi): " + strings.Join(names, ", "))
+			label.SetText(describe(names))
 			fmt.Println("Selected:", names)
-		}, w, true)
+		}
+	}
+
+	btnMulti := widget.NewButton("Open Multiple Files", func() {
+		dialog.ShowFileOpen(onOpen(func(names []string) string {
+			return "Selected (Multi): " + strings.Join(names, ", ")
+		}), w, true)
 	})
 
 	btnSingle := widget.NewButton("Open Single File", func() {
-		dialog.ShowFileOpen(func(readers []fyne.URIReadCloser, err error) {
-			if err != nil {
-				label.SetText("Error: " + err.Error())
-				return
-			}
-			if readers == nil {
-				label.SetText("Cancelled")
-				return
-			}
-
-			if len(readers) > 0 {
-				label.SetText("Selected (Single): " + readers[0].URI().Name())
-				readers[0].Close()
-			}
-		}, w, false)
+		dialog.ShowFileOpen(onOpen(func(names []string) string {
+			return "Selected (Single): " + strings.Join(names, ", ")
+		}), w, false)
 	})
 
 	btnSRT := widget.NewButton("Open SRT Files Only", func() {
 		// NewFileOpen returns dialog.Dialog; assert FileDialog to configure
 		// it before Show. The footer's chip can lift the filter (All Files).
-		d := dialog.NewFileOpen(func(readers []fyne.URIReadCloser, err error) {
-			if err != nil {
-				label.SetText("Error: " + err.Error())
-				return
-			}
-			if readers == nil {
-				label.SetText("Cancelled")
-				return
-			}
-
-			if len(readers) > 0 {
-				label.SetText("Selected (SRT): " + readers[0].URI().Name())
-				readers[0].Close()
-			}
-		}, w, false).(dialog.FileDialog) // Single select
+		d := dialog.NewFileOpen(onOpen(func(names []string) string {
+			return "Selected (SRT): " + strings.Join(names, ", ")
+		}), w, false).(dialog.FileDialog) // Single select
 
 		d.SetFilter(storage.NewExtensionFileFilter([]string{".srt"}))
 		d.Show()
 	})
 
 	btnImport := widget.NewButton("Import Photos (filter + custom labels)", func() {
-		d := dialog.NewFileOpen(func(readers []fyne.URIReadCloser, err error) {
-			if err != nil {
-				label.SetText("Error: " + err.Error())
-				return
-			}
-			if readers == nil {
-				label.SetText("Cancelled")
-				return
-			}
-			label.SetText(fmt.Sprintf("Imported %d photos", len(readers)))
-			for _, r := range readers {
-				r.Close()
-			}
-		}, w, true).(dialog.FileDialog)
+		d := dialog.NewFileOpen(onOpen(func(names []string) string {
+			return fmt.Sprintf("Imported %d photos", len(names))
+		}), w, true).(dialog.FileDialog)
 
 		d.SetFilter(storage.NewExtensionFileFilter([]string{".jpg", ".jpeg", ".png", ".webp", ".gif"}))
 		d.SetTitleText("Import Photos")

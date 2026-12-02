@@ -910,9 +910,8 @@ func asyncLoads(t *testing.T) *[]func() {
 	t.Helper()
 	var pending []func()
 	origStart := startAsync
-	syncDirLoads = false
 	startAsync = func(fn func()) { pending = append(pending, fn) }
-	t.Cleanup(func() { syncDirLoads, startAsync = true, origStart })
+	t.Cleanup(func() { startAsync = origStart })
 	return &pending
 }
 
