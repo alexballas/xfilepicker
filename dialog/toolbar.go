@@ -205,7 +205,7 @@ func (h *header) setTier(t layoutTier) {
 		return
 	}
 	h.tier = t
-	setVisible(h.title, t == tierFull && !h.titleFolded)
+	// The title's visibility also depends on the room left; fit sets it.
 	setVisible(h.places, t == tierTiny)
 	setVisible(h.back, t != tierTiny)
 	setVisible(h.forward, t != tierTiny)
@@ -279,12 +279,6 @@ func (h *header) syncSort() {
 	h.sort.SetText(sortButtonLabel(h.f.sortOrder))
 	// The label's width changed; refyne does not lay the row out again on
 	// its own, so the button would keep its old width.
-	h.relayout()
-}
-
-// relayout lays the header row out again after something it measures
-// changed (the sort label, the path).
-func (h *header) relayout() {
 	h.fit()
 }
 

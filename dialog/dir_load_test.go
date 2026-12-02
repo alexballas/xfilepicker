@@ -115,7 +115,7 @@ func TestNavigateIntoUnreadableFolder_KeepsListingAndShowsBanner(t *testing.T) {
 	// classified as a file and handed to OpenSelection, which closed the
 	// dialog with no readers.
 	id := indexOfName(d, "locked")
-	item := newFileItem(d, d.fileList.getZoom, calculateItemSizeWithZoom)
+	item := newFileItem(d, d.fileList.getZoom)
 	item.lookup = d.fileList.entry
 	item.clicks = d.fileList.clicks
 	item.id = id

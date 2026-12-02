@@ -148,12 +148,7 @@ func (f *fileDialog) hideLocationEntry() {
 	if c == nil || c.Focused() != f.header.location {
 		return
 	}
-	if back != nil && (f.saveName != nil && back == fyne.Focusable(f.saveName) ||
-		f.sidebar != nil && back == fyne.Focusable(f.sidebar.list)) {
-		c.Focus(back)
-		return
-	}
-	f.fileList.focusActiveView(c)
+	f.returnFocus(c, back, false)
 }
 
 // locationFocusLost puts the path bar back once the keyboard has moved

@@ -99,10 +99,10 @@ func (f *fileDialog) cancelLoads() {
 // after loadingIndicatorDelay. The previous listing stays visible beneath it.
 func (f *fileDialog) startLoadingIndicator(gen uint64) {
 	f.stopLoadingIndicator()
-	f.pendingGen = gen
 	f.loadingTimer = time.AfterFunc(loadingIndicatorDelay, func() {
 		fyne.Do(func() {
-			if f.pendingGen != gen {
+			// Stopped (the timer is gone) or superseded by a newer load.
+			if f.loadingTimer == nil || gen != f.loadGen {
 				return
 			}
 			f.loading = true
@@ -112,7 +112,6 @@ func (f *fileDialog) startLoadingIndicator(gen uint64) {
 }
 
 func (f *fileDialog) stopLoadingIndicator() {
-	f.pendingGen = 0
 	if f.loadingTimer != nil {
 		f.loadingTimer.Stop()
 		f.loadingTimer = nil
@@ -211,7 +210,7 @@ func (f *fileDialog) showLocation(snap dirSnapshot, req loadRequest) {
 
 	if f.header != nil {
 		f.header.path.setDir(snap.dir)
-		f.header.relayout() // a longer path may take the title's room
+		f.header.fit() // a longer path may take the title's room
 		f.header.updateSearchPlaceholder()
 	}
 	if f.sidebar != nil {

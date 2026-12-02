@@ -417,15 +417,15 @@ type crumb struct {
 	seg     pathSegment
 	current bool
 	onTap   func()
-	tips    *tooltips
-	hovered bool
+	hover
 	// truncated is set by the renderer when the name is shortened; the
 	// tooltip then shows it in full.
 	truncated bool
 }
 
 func newCrumb(seg pathSegment, current bool, tips *tooltips, onTap func()) *crumb {
-	c := &crumb{seg: seg, current: current, tips: tips, onTap: onTap}
+	c := &crumb{seg: seg, current: current, onTap: onTap}
+	c.hover = hover{owner: c, tips: tips, tip: c.tooltip}
 	c.ExtendBaseWidget(c)
 	return c
 }
@@ -439,23 +439,15 @@ func (c *crumb) Tapped(*fyne.PointEvent) {
 
 func (c *crumb) Cursor() desktop.Cursor { return desktop.PointerCursor }
 
-func (c *crumb) MouseIn(*desktop.MouseEvent) {
-	c.hovered = true
-	c.Refresh()
+// tooltip names an icon-only crumb, or one whose name was cut short.
+func (c *crumb) tooltip() (string, string) {
 	switch {
 	case c.seg.tip != "":
-		c.tips.hoverIn(c, c.seg.tip, "")
+		return c.seg.tip, ""
 	case c.truncated:
-		c.tips.hoverIn(c, c.seg.label, "")
+		return c.seg.label, ""
 	}
-}
-
-func (c *crumb) MouseMoved(*desktop.MouseEvent) {}
-
-func (c *crumb) MouseOut() {
-	c.hovered = false
-	c.Refresh()
-	c.tips.hoverOut(c)
+	return "", ""
 }
 
 var (

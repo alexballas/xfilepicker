@@ -229,7 +229,7 @@ func TestGridCheckBadge_MultiSelectOnly(t *testing.T) {
 func TestFileItem_ThemeSwitchRecolours(t *testing.T) {
 	a := test.NewTempApp(t)
 	a.Settings().SetTheme(theme.LightTheme()) //nolint:staticcheck
-	item := newFileItem(&mockPicker{}, nil, calculateItemSizeWithZoom)
+	item := newFileItem(&mockPicker{}, nil)
 	test.WidgetRenderer(item)
 	item.setVisual(itemVisual{selected: true})
 	lightFrame := item.thumbFrame.StrokeColor
@@ -374,7 +374,7 @@ func TestUnreadableFolder_IsDimmedAfterFailedOpen(t *testing.T) {
 
 func TestThumbnailFrame_OnlyForOpaquePictures(t *testing.T) {
 	test.NewTempApp(t)
-	item := newFileItem(&mockPicker{}, nil, calculateItemSizeWithZoom)
+	item := newFileItem(&mockPicker{}, nil)
 	test.WidgetRenderer(item)
 	item.Resize(calculateItemSizeWithZoom(GridView, 1))
 
@@ -433,7 +433,7 @@ func TestListRowGapClick_SelectsTheRow(t *testing.T) {
 	d := shownDialog(t, ListView, true, 4)
 	fl := d.fileList
 	d.Select(2)
-	step := fl.itemSizeWithZoom(ListView, fl.getZoom()).Height
+	step := calculateItemSizeWithZoom(ListView, fl.getZoom()).Height
 	fl.list.onTapped(fyne.NewPos(10, step+1)) // just below row 0
 	if got := d.selectionInOrder(); len(got) != 1 || got[0].String() != fl.filtered[0].String() {
 		t.Fatalf("a click in row 0's gap should select it, got %v", got)
@@ -445,7 +445,7 @@ func TestListRowGapClick_SelectsTheRow(t *testing.T) {
 func TestMarqueeWithModifier_AddsToSelection(t *testing.T) {
 	d := shownDialog(t, ListView, true, 6)
 	fl := d.fileList
-	step := fl.itemSizeWithZoom(ListView, fl.getZoom()).Height
+	step := calculateItemSizeWithZoom(ListView, fl.getZoom()).Height
 	marquee := func() {
 		fl.onSelectionDrag(fyne.NewPos(10, 2), fyne.NewPos(60, step*1.5+4)) // rows 0 and 1
 		fl.onSelectionEnd()

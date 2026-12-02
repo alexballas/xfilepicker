@@ -172,7 +172,6 @@ type fileDialog struct {
 	loadGen      uint64
 	pendingDir   fyne.URI // the folder the latest unfinished load is opening
 	pendingReq   loadRequest
-	pendingGen   uint64 // the load the loading indicator waits on, 0 if none
 	loadingTimer *time.Timer
 	loading      bool // the loading indicator is showing
 	listed       bool // a folder (or its error state) has been shown
@@ -240,10 +239,11 @@ func (f *fileDialog) Show() {
 	if f.content == nil {
 		f.content = f.makeUI()
 	}
-	f.win = widget.NewModalPopUp(f.content, f.parent.Canvas())
+	c := f.parent.Canvas()
+	f.win = widget.NewModalPopUp(f.content, c)
 	size := f.desiredSize
 	if size.IsZero() {
-		size = f.parent.Canvas().Size()
+		size = c.Size()
 	}
 	if size.IsZero() {
 		size = fyne.NewSize(1000, 700)
@@ -254,13 +254,13 @@ func (f *fileDialog) Show() {
 
 	// Intercept keys for Type-to-Search
 	// NOTE: We register hooks AFTER Show() to capture any hooks that ModalPopUp might set (e.g. for closing on Escape)
-	f.originalOnTypedRune = f.parent.Canvas().OnTypedRune()
-	f.parent.Canvas().SetOnTypedRune(f.typedRuneHook)
-	f.originalOnTypedKey = f.parent.Canvas().OnTypedKey()
-	f.parent.Canvas().SetOnTypedKey(f.typedKeyHook)
+	f.originalOnTypedRune = c.OnTypedRune()
+	c.SetOnTypedRune(f.typedRuneHook)
+	f.originalOnTypedKey = c.OnTypedKey()
+	c.SetOnTypedKey(f.typedKeyHook)
 	// Desktop only: keys pressed while nothing has focus are handed to the
 	// file view before refyne dispatches them; see keyDownHook.
-	if dc, ok := f.parent.Canvas().(desktop.Canvas); ok {
+	if dc, ok := c.(desktop.Canvas); ok {
 		f.originalOnKeyDown = dc.OnKeyDown()
 		dc.SetOnKeyDown(f.keyDownHook)
 	}
@@ -336,10 +336,10 @@ func (f *fileDialog) hide() {
 	f.tips.hideFlash()
 
 	// Restore the canvas hooks Show replaced, once.
-	if wasShown && f.parent != nil && f.parent.Canvas() != nil {
-		f.parent.Canvas().SetOnTypedRune(f.originalOnTypedRune)
-		f.parent.Canvas().SetOnTypedKey(f.originalOnTypedKey)
-		if dc, ok := f.parent.Canvas().(desktop.Canvas); ok {
+	if c := f.focusCanvas(); wasShown && c != nil {
+		c.SetOnTypedRune(f.originalOnTypedRune)
+		c.SetOnTypedKey(f.originalOnTypedKey)
+		if dc, ok := c.(desktop.Canvas); ok {
 			dc.SetOnKeyDown(f.originalOnKeyDown)
 		}
 	}
@@ -704,12 +704,6 @@ func (f *fileDialog) IsSelected(uri fyne.URI) bool {
 	return ok
 }
 
-// hasSelection lets the file list ask whether anything is selected without
-// widening the public FilePicker interface.
-func (f *fileDialog) hasSelection() bool {
-	return len(f.selected) > 0
-}
-
 // anchorIndex returns the index of the Shift-select anchor among the visible
 // items, or -1 when there is none or it is not visible.
 func (f *fileDialog) anchorIndex() int {
@@ -801,7 +795,7 @@ func (f *fileDialog) typedRuneHook(r rune) {
 	// Type-to-search starts only from nothing focused or a navigation view
 	// (sidebar, file list). The search box handles its own typing, and other
 	// fields (New Folder, the location) must not be interfered with.
-	focused := f.parent.Canvas().Focused()
+	focused := f.focusCanvas().Focused()
 	navigating := focused == nil ||
 		f.sidebar != nil && focused == f.sidebar.list ||
 		f.fileList != nil && (focused == f.fileList.list || focused == f.fileList.grid)
@@ -826,7 +820,7 @@ func (f *fileDialog) appendRuneToSearch(r rune) {
 		return
 	}
 
-	c := f.parent.Canvas()
+	c := f.focusCanvas()
 	// Remember where focus was before type-to-search steals it so Escape can
 	// return the user to the file list/sidebar they were navigating. Only record
 	// on the initial steal: once the search box holds focus, later runes must not
@@ -876,7 +870,7 @@ func (f *fileDialog) typedKeyHook(ev *fyne.KeyEvent) {
 	// the key is delivered to it directly and routed back via OnReturn
 	// instead. Don't interfere with focused text inputs/forms (e.g. the New
 	// Folder or rename entry).
-	if f.parent.Canvas().Focused() != nil {
+	if f.focusCanvas().Focused() != nil {
 		return
 	}
 
@@ -926,22 +920,30 @@ func (f *fileDialog) restoreFocusAfterSearch() {
 	target := f.searchReturnFocus
 	f.searchReturnFocus = nil
 
-	c := f.parent.Canvas()
+	c := f.focusCanvas()
 	if c == nil {
 		return
 	}
 
-	// Back to the sidebar, or to the save name (Ctrl+F while naming).
-	if target != nil && (f.sidebar != nil && target == fyne.Focusable(f.sidebar.list) ||
-		f.saveName != nil && target == fyne.Focusable(f.saveName)) {
-		c.Focus(target)
+	f.returnFocus(c, target, true)
+}
+
+// returnFocus gives the keyboard back to back when that is the sidebar or
+// the save name (Ctrl+F or Ctrl+L while naming), and otherwise to the file
+// view, showing its focus ring when ring is set.
+func (f *fileDialog) returnFocus(c fyne.Canvas, back fyne.Focusable, ring bool) {
+	if back != nil && (f.sidebar != nil && back == fyne.Focusable(f.sidebar.list) ||
+		f.saveName != nil && back == fyne.Focusable(f.saveName)) {
+		c.Focus(back)
 		return
 	}
-
-	if f.fileList != nil {
-		f.fileList.setFocusVisible(true)
-		f.fileList.focusActiveView(c)
+	if f.fileList == nil {
+		return
 	}
+	if ring {
+		f.fileList.setFocusVisible(true)
+	}
+	f.fileList.focusActiveView(c)
 }
 
 // focusFileList gives keyboard focus to the active file list view and moves its
@@ -1377,7 +1379,7 @@ func (f *fileDialog) confirmOverwriteDialog(target fyne.URI, confirm func(bool))
 		d.Hide()
 	})
 	// Narrower than the parent, so the message wraps rather than overflows.
-	width := min(replaceDialogWidth, f.parent.Canvas().Size().Width-4*theme.Padding())
+	width := min(replaceDialogWidth, f.focusCanvas().Size().Width-4*theme.Padding())
 	// The keyboard starts on the safe choice: Return keeps the file, Tab
 	// reaches Replace, Escape cancels.
 	d = f.showOverlay(lang.L("Replace File?"), msg, width, cancel, func() { confirm(replace) }, cancel, ok)

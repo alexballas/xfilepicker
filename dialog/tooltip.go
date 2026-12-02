@@ -383,19 +383,46 @@ func (b *tipButton) Tapped(ev *fyne.PointEvent) {
 	b.Button.Tapped(ev)
 }
 
+// hover is the pointer-over state the dialog's small custom widgets share.
+// Embedded in a widget, it supplies desktop.Hoverable: entering and leaving
+// repaint owner, and when tip is set its label and hint show in tips.
+type hover struct {
+	owner   fyne.Widget
+	tips    *tooltips
+	tip     func() (label, hint string)
+	hovered bool
+}
+
+func (h *hover) MouseIn(*desktop.MouseEvent) {
+	h.hovered = true
+	h.owner.Refresh()
+	if h.tip != nil {
+		label, hint := h.tip()
+		h.tips.hoverIn(h.owner, label, hint)
+	}
+}
+
+func (h *hover) MouseMoved(*desktop.MouseEvent) {}
+
+func (h *hover) MouseOut() {
+	h.hovered = false
+	h.owner.Refresh()
+	h.tips.hoverOut(h.owner)
+}
+
 // iconAction is a compact borderless icon button for use inside an entry
 // (the search box's clear button), with a round hover highlight.
 type iconAction struct {
 	widget.BaseWidget
-	icon    fyne.Resource
-	tip     string
-	tips    *tooltips
-	onTap   func()
-	hovered bool
+	icon  fyne.Resource
+	tip   string
+	onTap func()
+	hover
 }
 
 func newIconAction(icon fyne.Resource, tip string, tips *tooltips, onTap func()) *iconAction {
-	a := &iconAction{icon: icon, tip: tip, tips: tips, onTap: onTap}
+	a := &iconAction{icon: icon, tip: tip, onTap: onTap}
+	a.hover = hover{owner: a, tips: tips, tip: func() (string, string) { return a.tip, "" }}
 	a.ExtendBaseWidget(a)
 	return a
 }
@@ -408,20 +435,6 @@ func (a *iconAction) Tapped(*fyne.PointEvent) {
 }
 
 func (a *iconAction) Cursor() desktop.Cursor { return desktop.PointerCursor }
-
-func (a *iconAction) MouseIn(*desktop.MouseEvent) {
-	a.hovered = true
-	a.Refresh()
-	a.tips.hoverIn(a, a.tip, "")
-}
-
-func (a *iconAction) MouseMoved(*desktop.MouseEvent) {}
-
-func (a *iconAction) MouseOut() {
-	a.hovered = false
-	a.Refresh()
-	a.tips.hoverOut(a)
-}
 
 func (a *iconAction) CreateRenderer() fyne.WidgetRenderer {
 	r := &iconActionRenderer{a: a, bg: canvas.NewCircle(nil), icon: widget.NewIcon(nil)}

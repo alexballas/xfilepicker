@@ -1,7 +1,7 @@
 package dialog
 
 import (
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/driver/desktop"
 	"github.com/alexballas/refyne/v2/theme"
@@ -121,13 +121,17 @@ func (r *segmentedRenderer) Destroy() {}
 // segment is one clickable choice of a segmented control.
 type segment struct {
 	widget.BaseWidget
-	ctl     *segmented
-	index   int
-	hovered bool
+	ctl   *segmented
+	index int
+	hover
 }
 
 func newSegment(ctl *segmented, index int) *segment {
 	s := &segment{ctl: ctl, index: index}
+	s.hover = hover{owner: s, tips: ctl.tips, tip: func() (string, string) {
+		item := s.ctl.items[s.index]
+		return item.tip, item.hint
+	}}
 	s.ExtendBaseWidget(s)
 	return s
 }
@@ -135,20 +139,6 @@ func newSegment(ctl *segmented, index int) *segment {
 func (s *segment) Tapped(*fyne.PointEvent) { s.ctl.choose(s.index) }
 
 func (s *segment) Cursor() desktop.Cursor { return desktop.PointerCursor }
-
-func (s *segment) MouseIn(*desktop.MouseEvent) {
-	s.hovered = true
-	s.Refresh()
-	s.ctl.tips.hoverIn(s, s.ctl.items[s.index].tip, s.ctl.items[s.index].hint)
-}
-
-func (s *segment) MouseMoved(*desktop.MouseEvent) {}
-
-func (s *segment) MouseOut() {
-	s.hovered = false
-	s.Refresh()
-	s.ctl.tips.hoverOut(s)
-}
 
 var (
 	_ fyne.Tappable      = (*segment)(nil)

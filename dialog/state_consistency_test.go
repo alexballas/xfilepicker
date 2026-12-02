@@ -77,7 +77,7 @@ func TestFileItem_ShowThumbnailAfterLayoutSizesImage(t *testing.T) {
 	test.NewTempApp(t)
 
 	for _, view := range []ViewLayout{GridView, ListView} {
-		item := newFileItem(&mockPicker{}, func() float32 { return 1.0 }, calculateItemSizeWithZoom)
+		item := newFileItem(&mockPicker{}, func() float32 { return 1.0 })
 		item.setURI(storage.NewFileURI("/tmp/sample.png"), view)
 
 		// Lay the cell out first, as the list does, then deliver a thumbnail the
@@ -341,7 +341,7 @@ func TestFileItem_DoubleClickRequiresSameURI(t *testing.T) {
 
 	picker := &activationPicker{}
 	shared := &clickTracker{}
-	item := newFileItem(picker, func() float32 { return 1.0 }, calculateItemSizeWithZoom)
+	item := newFileItem(picker, func() float32 { return 1.0 })
 	item.clicks = shared
 	click := &desktop.MouseEvent{Button: desktop.MouseButtonPrimary}
 
@@ -367,7 +367,7 @@ func TestFileItem_DoubleClickRequiresSameURI(t *testing.T) {
 
 	// The tracker is shared across cells: two cells showing the same file
 	// (e.g. after a re-layout) still pair up.
-	other := newFileItem(picker, func() float32 { return 1.0 }, calculateItemSizeWithZoom)
+	other := newFileItem(picker, func() float32 { return 1.0 })
 	other.clicks = shared
 	other.setURI(storage.NewFileURI(filepath.Join(root, "second.txt")), ListView)
 	other.MouseUp(click)

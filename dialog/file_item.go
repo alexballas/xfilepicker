@@ -22,7 +22,6 @@ type fileItem struct {
 	widget.BaseWidget
 	picker FilePicker
 	zoom   func() float32
-	itemSz func(view ViewLayout, zoom float32) fyne.Size
 	id     int
 	uri    fyne.URI
 
@@ -119,11 +118,10 @@ func (c *clickTracker) reset() {
 	*c = clickTracker{}
 }
 
-func newFileItem(p FilePicker, zoom func() float32, itemSize func(view ViewLayout, zoom float32) fyne.Size) *fileItem {
+func newFileItem(p FilePicker, zoom func() float32) *fileItem {
 	item := &fileItem{
 		picker:     p,
 		zoom:       zoom,
-		itemSz:     itemSize,
 		icon:       widget.NewFileIcon(nil),
 		customIcon: widget.NewIcon(nil),
 		emblem:     widget.NewIcon(nil),
@@ -212,7 +210,7 @@ func (i *fileItem) setURI(u fyne.URI, view ViewLayout) {
 		i.label.Truncation = fyne.TextTruncateClip
 
 		// Keep formatting stable while GridWrap stretches cells during resize.
-		truncWidth := i.gridBaseWidthForZoom(zoom)
+		truncWidth := gridBaseWidth(zoom)
 		name = formatGridName(name, e.isDir, truncWidth, i.label.TextStyle)
 		i.gridTruncWidth = truncWidth
 		i.gridTextSize = theme.TextSize()
@@ -823,22 +821,13 @@ func (i *fileItem) ensureGridLabel(width float32) {
 	})
 }
 
-func (i *fileItem) gridBaseWidthForZoom(zoom float32) float32 {
-	baseWidth := float32(fileIconCellWidth) * zoom
-	if i.itemSz != nil {
-		if s := i.itemSz(GridView, zoom); s.Width > 0 {
-			baseWidth = s.Width
-		}
-	}
-	return baseWidth
-}
-
-func (i *fileItem) gridBaseWidth() float32 {
-	return i.gridBaseWidthForZoom(i.zoomScale())
+// gridBaseWidth is a grid cell's width before the GridWrap stretches it.
+func gridBaseWidth(zoom float32) float32 {
+	return float32(fileIconCellWidth) * zoom
 }
 
 func (i *fileItem) gridTruncationWidth(actualWidth float32) float32 {
-	return stableGridLabelWidth(i.gridBaseWidth(), actualWidth)
+	return stableGridLabelWidth(gridBaseWidth(i.zoomScale()), actualWidth)
 }
 
 type fileItemRenderer struct {
@@ -964,7 +953,7 @@ func calculateItemSizeWithZoom(view ViewLayout, zoom float32) fyne.Size {
 	pad := theme.Padding()
 	if view == GridView {
 		iconSize := float32(fileIconSize) * zoom
-		cellWidth := float32(fileIconCellWidth) * zoom
+		cellWidth := gridBaseWidth(zoom)
 		// Icon, then a label tall enough for the wrapped name (its MinSize
 		// includes the label's inner padding), each with padding around it.
 		return fyne.NewSize(cellWidth, pad+iconSize+pad+gridLabelHeight()+pad)

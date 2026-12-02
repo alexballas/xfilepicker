@@ -253,7 +253,7 @@ func TestFileList_GridPageDown_MovesByVisibleRowsAndColumns(t *testing.T) {
 	d.fileList.keyboardFocus = 1
 	d.fileList.pageFromKeyboard(fyne.KeyPageDown, 0)
 
-	want := 1 + d.fileList.gridPageDelta()
+	want := 1 + d.fileList.pageNavigationDelta()
 	if got := selectedIndices(d); !equalInts(got, []int{want}) {
 		t.Fatalf("grid page down should keep column and move one visible page row to %d, got %v", want, got)
 	}

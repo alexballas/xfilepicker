@@ -252,7 +252,7 @@ func TestFileItem_ContextMenu_CopyPath(t *testing.T) {
 	test.NewApp()
 
 	picker := &contextMenuPicker{}
-	item := newFileItem(picker, func() float32 { return 1.0 }, calculateItemSizeWithZoom)
+	item := newFileItem(picker, func() float32 { return 1.0 })
 	uri := storage.NewFileURI("/tmp/sample-folder/sample.txt")
 	item.id = 3
 	item.setURI(uri, ListView)

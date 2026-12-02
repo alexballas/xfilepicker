@@ -4,7 +4,7 @@ import (
 	"image/color"
 	"strings"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/driver/desktop"
@@ -413,9 +413,9 @@ func (r *sidebarHeaderRenderer) Destroy()                     {}
 // active highlight and the keyboard focus ring drawn by the row itself.
 type sidebarItem struct {
 	widget.BaseWidget
-	list    *sidebarList
-	id      int
-	hovered bool
+	list *sidebarList
+	id   int
+	hover
 	// truncated is set by the renderer when the name is shortened; the
 	// tooltip then shows it in full.
 	truncated bool
@@ -423,6 +423,7 @@ type sidebarItem struct {
 
 func newSidebarItem(l *sidebarList, id int) *sidebarItem {
 	i := &sidebarItem{list: l, id: id}
+	i.hover = hover{owner: i, tips: l.tips, tip: i.tooltip}
 	i.ExtendBaseWidget(i)
 	return i
 }
@@ -434,11 +435,9 @@ func (i *sidebarItem) Tapped(*fyne.PointEvent) {
 	i.list.onActivate(i.id, false)
 }
 
-// MouseIn tints the row and offers its path in a tooltip. A name cut short
-// is shown in full, with the path beside it, and a muted row says why.
-func (i *sidebarItem) MouseIn(*desktop.MouseEvent) {
-	i.hovered = true
-	i.Refresh()
+// tooltip offers the row's path. A name cut short is shown in full, with
+// the path beside it, and a muted row says why.
+func (i *sidebarItem) tooltip() (string, string) {
 	row := i.row()
 	label, hint := displayPath(row.uri), ""
 	if i.truncated {
@@ -447,15 +446,7 @@ func (i *sidebarItem) MouseIn(*desktop.MouseEvent) {
 	if !row.available {
 		hint = lang.L("Unavailable")
 	}
-	i.list.tips.hoverIn(i, label, hint)
-}
-
-func (i *sidebarItem) MouseMoved(*desktop.MouseEvent) {}
-
-func (i *sidebarItem) MouseOut() {
-	i.hovered = false
-	i.Refresh()
-	i.list.tips.hoverOut(i)
+	return label, hint
 }
 
 var (

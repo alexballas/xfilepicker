@@ -1,7 +1,7 @@
 package dialog
 
 import (
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/container"
 	"github.com/alexballas/refyne/v2/driver/desktop"
@@ -102,12 +102,14 @@ type splitHandle struct {
 	split    *sidebarSplit
 	onChosen func(float32)
 
-	hovered, dragging bool
-	startWidth, dx    float32
+	hover
+	dragging       bool
+	startWidth, dx float32
 }
 
 func newSplitHandle(s *sidebarSplit, onChosen func(float32)) *splitHandle {
 	h := &splitHandle{split: s, onChosen: onChosen}
+	h.hover = hover{owner: h}
 	h.ExtendBaseWidget(h)
 	return h
 }
@@ -115,18 +117,6 @@ func newSplitHandle(s *sidebarSplit, onChosen func(float32)) *splitHandle {
 func (h *splitHandle) active() bool { return h.hovered || h.dragging }
 
 func (h *splitHandle) Cursor() desktop.Cursor { return desktop.HResizeCursor }
-
-func (h *splitHandle) MouseIn(*desktop.MouseEvent) {
-	h.hovered = true
-	h.Refresh()
-}
-
-func (h *splitHandle) MouseMoved(*desktop.MouseEvent) {}
-
-func (h *splitHandle) MouseOut() {
-	h.hovered = false
-	h.Refresh()
-}
 
 func (h *splitHandle) Dragged(ev *fyne.DragEvent) {
 	s := h.split

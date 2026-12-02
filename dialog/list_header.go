@@ -3,7 +3,7 @@ package dialog
 import (
 	"fmt"
 
-	"github.com/alexballas/refyne/v2"
+	fyne "github.com/alexballas/refyne/v2"
 	"github.com/alexballas/refyne/v2/canvas"
 	"github.com/alexballas/refyne/v2/driver/desktop"
 	"github.com/alexballas/refyne/v2/lang"
@@ -227,11 +227,12 @@ type headerCell struct {
 	// textInset is the distance from the cell edge to the title (the leading
 	// edge, or the trailing one for right-aligned cells).
 	textInset float32
-	hovered   bool
+	hover
 }
 
 func newHeaderCell(h *listHeader, field sortField, title string, trailing bool) *headerCell {
 	c := &headerCell{header: h, field: field, title: title, trailing: trailing}
+	c.hover = hover{owner: c}
 	c.ExtendBaseWidget(c)
 	return c
 }
@@ -246,18 +247,6 @@ func (c *headerCell) active() (on, ascending bool) {
 func (c *headerCell) Tapped(*fyne.PointEvent) { c.header.sortBy(c.field) }
 
 func (c *headerCell) Cursor() desktop.Cursor { return desktop.PointerCursor }
-
-func (c *headerCell) MouseIn(*desktop.MouseEvent) {
-	c.hovered = true
-	c.Refresh()
-}
-
-func (c *headerCell) MouseMoved(*desktop.MouseEvent) {}
-
-func (c *headerCell) MouseOut() {
-	c.hovered = false
-	c.Refresh()
-}
 
 var (
 	_ fyne.Tappable      = (*headerCell)(nil)

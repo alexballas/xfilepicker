@@ -18,6 +18,9 @@ import (
 
 type fileList struct {
 	picker FilePicker
+	// dialog is picker as the real dialog; nil for the test doubles, which
+	// implement only FilePicker.
+	dialog *fileDialog
 
 	content *container.Scroll
 	view    ViewLayout
@@ -130,8 +133,10 @@ func (o FileSortOrder) ascending() bool  { return o%2 == 0 }
 func (o FileSortOrder) valid() bool { return o >= SortNameAsc && o <= SortKindDesc }
 
 func newFileList(p FilePicker) *fileList {
+	fd, _ := p.(*fileDialog)
 	f := &fileList{
 		picker:       p,
+		dialog:       fd,
 		sortOrder:    SortNameAsc,
 		foldersFirst: true,
 		zoom:         1.0,
@@ -142,11 +147,8 @@ func newFileList(p FilePicker) *fileList {
 	f.overlay = newSelectionOverlay(f.onSelectionDrag, f.onSelectionEnd)
 	f.overlay.onClick = f.wobbleClick
 
-	itemSize := func(view ViewLayout, zoom float32) fyne.Size {
-		return f.itemSizeWithZoom(view, zoom)
-	}
 	createItem := func() fyne.CanvasObject {
-		item := newFileItem(f.picker, f.getZoom, itemSize)
+		item := newFileItem(f.picker, f.getZoom)
 		item.clicks = f.clicks
 		item.lookup = f.entry
 		item.onDestroy = func() { delete(f.live, item) }
@@ -499,8 +501,7 @@ func (f *fileList) selectFromKeyboard(id int) {
 // It reports whether the key was consumed. Pickers that cannot report their
 // selection (test doubles) keep the plain widget behaviour.
 func (f *fileList) selectCursorIfNothingSelected() bool {
-	p, ok := f.picker.(interface{ hasSelection() bool })
-	if !ok || p.hasSelection() || len(f.filtered) == 0 {
+	if f.dialog == nil || f.pickerHasSelection() || len(f.filtered) == 0 {
 		return false
 	}
 	id := clampIndex(f.keyboardFocus, len(f.filtered))
@@ -513,8 +514,7 @@ func (f *fileList) selectCursorIfNothingSelected() bool {
 // pickerHasSelection reports whether the picker currently has anything
 // selected. Pickers that cannot tell are treated as having no selection.
 func (f *fileList) pickerHasSelection() bool {
-	p, ok := f.picker.(interface{ hasSelection() bool })
-	return ok && p.hasSelection()
+	return f.dialog != nil && len(f.dialog.selected) > 0
 }
 
 // indexOf returns the position of the item whose URI string is key in the
@@ -601,7 +601,7 @@ var cursorModifier = func() fyne.KeyModifier {
 // selection, as in Finder.
 func (f *fileList) navigateShortcut(key fyne.KeyName, mods fyne.KeyModifier) {
 	if runtime.GOOS == "darwin" && key == fyne.KeyDown && mods == fyne.KeyModifierSuper {
-		if fd, ok := f.picker.(*fileDialog); ok {
+		if fd := f.dialog; fd != nil {
 			fd.confirmFromKeyboard()
 		}
 		return
@@ -685,8 +685,8 @@ func (f *fileList) jumpFromKeyboard(target int, mods fyne.KeyModifier) {
 // backgroundTapped handles a click on the empty space around the items: as
 // in file managers it deselects everything, and the view takes the keyboard.
 func (f *fileList) backgroundTapped() {
-	fd, ok := f.picker.(*fileDialog)
-	if !ok {
+	fd := f.dialog
+	if fd == nil {
 		return
 	}
 	f.setFocusVisible(false)
@@ -696,8 +696,8 @@ func (f *fileList) backgroundTapped() {
 
 // openBackgroundMenu opens the folder's context menu at pos in view.
 func (f *fileList) openBackgroundMenu(pos fyne.Position, view fyne.CanvasObject) {
-	fd, ok := f.picker.(*fileDialog)
-	if !ok {
+	fd := f.dialog
+	if fd == nil {
 		return
 	}
 	f.setFocusVisible(false)
@@ -709,8 +709,8 @@ func (f *fileList) openBackgroundMenu(pos fyne.Position, view fyne.CanvasObject)
 // keyboard cursor (Shift+F10 or the Menu key), just below it, or the
 // folder's when it is empty.
 func (f *fileList) contextMenuFromKeyboard() {
-	fd, ok := f.picker.(*fileDialog)
-	if !ok {
+	fd := f.dialog
+	if fd == nil {
 		return
 	}
 	view := f.activeView()
@@ -735,7 +735,7 @@ func (f *fileList) contextMenuFromKeyboard() {
 // listRowAt returns the list row whose band (the row and the gap below it)
 // contains pos, a point in the list, or -1 below the last row.
 func (f *fileList) listRowAt(pos fyne.Position) int {
-	step := f.itemSizeWithZoom(ListView, f.getZoom()).Height + f.list.Theme().Size(theme.SizeNamePadding)
+	step := calculateItemSizeWithZoom(ListView, f.getZoom()).Height + f.list.Theme().Size(theme.SizeNamePadding)
 	y := pos.Y + f.list.GetScrollOffset()
 	if y < 0 || step <= 0 {
 		return -1
@@ -749,8 +749,8 @@ func (f *fileList) listRowAt(pos fyne.Position) int {
 // itemMenuAt opens item id's context menu at pos in the active view, as a
 // right-click on its cell does.
 func (f *fileList) itemMenuAt(id int, pos fyne.Position) {
-	fd, ok := f.picker.(*fileDialog)
-	if !ok {
+	fd := f.dialog
+	if fd == nil {
 		return
 	}
 	f.setFocusVisible(false)
@@ -758,52 +758,60 @@ func (f *fileList) itemMenuAt(id int, pos fyne.Position) {
 	fd.ShowMenu(fd.itemMenu(f.entry(f.filtered[id])), pos, f.activeView())
 }
 
+// cellGeometry is how the active view lays out its cells: cols per row (1
+// for the list), the cell size as drawn and the padding between cells.
+type cellGeometry struct {
+	cols int
+	cell fyne.Size
+	pad  float32
+}
+
+// step is the distance from one cell to the next, across and down.
+func (g cellGeometry) step() fyne.Size {
+	return fyne.NewSize(g.cell.Width+g.pad, g.cell.Height+g.pad)
+}
+
+// geometry reads the active view's cell layout. GridWrap.StretchItems widens
+// grid cells to fill the viewport, so they are measured as drawn.
+func (f *fileList) geometry() cellGeometry {
+	item := f.getItemSize()
+	if f.view != GridView {
+		return cellGeometry{cols: 1, cell: fyne.NewSize(f.list.Size().Width, item.Height), pad: f.list.Theme().Size(theme.SizeNamePadding)}
+	}
+	pad := f.grid.Theme().Size(theme.SizeNamePadding)
+	cols := f.grid.ColumnCount()
+	if f.grid.StretchItems {
+		item.Width = gridStretchedCellWidth(item.Width, f.grid.Size().Width, pad, cols)
+	}
+	return cellGeometry{cols: cols, cell: item, pad: pad}
+}
+
 // cellRect returns where item id is drawn in the active view, relative to
 // the view and after scrolling, using the same geometry as the marquee.
 func (f *fileList) cellRect(id int) (fyne.Position, fyne.Size) {
-	item := f.getItemSize()
-	offset := f.currentScrollOffset()
-	if f.view != GridView {
-		pad := f.list.Theme().Size(theme.SizeNamePadding)
-		return fyne.NewPos(0, float32(id)*(item.Height+pad)-offset), fyne.NewSize(f.list.Size().Width, item.Height)
-	}
-	pad := f.grid.Theme().Size(theme.SizeNamePadding)
-	cols := max(1, f.grid.ColumnCount())
-	width := item.Width
-	if f.grid.StretchItems {
-		width = gridStretchedCellWidth(item.Width, f.grid.Size().Width, pad, cols)
-	}
-	row, col := id/cols, id%cols
-	return fyne.NewPos(float32(col)*(width+pad), float32(row)*(item.Height+pad)-offset), fyne.NewSize(width, item.Height)
+	g := f.geometry()
+	step := g.step()
+	row, col := id/g.cols, id%g.cols
+	return fyne.NewPos(float32(col)*step.Width, float32(row)*step.Height-f.currentScrollOffset()), g.cell
 }
 
 // cellAt returns the item drawn at pos in the active view (relative to the
 // view, after scrolling), or -1 for the space around and between items.
 func (f *fileList) cellAt(pos fyne.Position) int {
-	id := -1
-	if f.view == GridView {
-		item := f.getItemSize()
-		pad := f.grid.Theme().Size(theme.SizeNamePadding)
-		cols := max(1, f.grid.ColumnCount())
-		width := item.Width
-		if f.grid.StretchItems {
-			width = gridStretchedCellWidth(item.Width, f.grid.Size().Width, pad, cols)
-		}
-		y := pos.Y + f.currentScrollOffset()
-		if pos.X >= 0 && y >= 0 && width+pad > 0 && item.Height+pad > 0 {
-			if col := int(pos.X / (width + pad)); col < cols {
-				id = int(y/(item.Height+pad))*cols + col
-			}
-		}
-	} else {
-		id = f.listRowAt(pos)
+	g := f.geometry()
+	step := g.step()
+	y := pos.Y + f.currentScrollOffset()
+	if pos.X < 0 || y < 0 || step.Width <= 0 || step.Height <= 0 {
+		return -1
 	}
-	if id < 0 || id >= len(f.filtered) {
+	col := int(pos.X / step.Width)
+	id := int(y/step.Height)*g.cols + col
+	if col >= g.cols || id >= len(f.filtered) {
 		return -1
 	}
 	at, size := f.cellRect(id)
-	if pos.X < at.X || pos.Y < at.Y || pos.X >= at.X+size.Width || pos.Y >= at.Y+size.Height {
-		return -1
+	if pos.X >= at.X+size.Width || pos.Y >= at.Y+size.Height {
+		return -1 // in the gap after the cell
 	}
 	return id
 }
@@ -856,7 +864,7 @@ func (f *fileList) searchFromKeyboard(r rune) {
 	if r == ' ' {
 		return
 	}
-	if fd, ok := f.picker.(*fileDialog); ok {
+	if fd := f.dialog; fd != nil {
 		fd.appendRuneToSearch(r)
 	}
 }
@@ -930,32 +938,9 @@ func (f *fileList) pageNavigationTarget(current int, name fyne.KeyName) int {
 }
 
 func (f *fileList) pageNavigationDelta() int {
-	if f.view == GridView {
-		return f.gridPageDelta()
-	}
-	return f.listPageDelta()
-}
-
-func (f *fileList) listPageDelta() int {
-	itemSize := f.itemSizeWithZoom(ListView, f.getZoom())
-	stepY := itemSize.Height + f.list.Theme().Size(theme.SizeNamePadding)
-
-	rows := rowsPerPage(f.activeViewportHeight(), stepY)
-	return max(1, rows-1)
-}
-
-func (f *fileList) gridPageDelta() int {
-	itemSize := f.itemSizeWithZoom(GridView, f.getZoom())
-	pad := f.grid.Theme().Size(theme.SizeNamePadding)
-	cols := f.grid.ColumnCount()
-	if cols < 1 {
-		cols = max(1, gridColumnCount(f.gridViewportWidthForLayout(), itemSize.Width, pad))
-	}
-
-	stepY := itemSize.Height + pad
-
-	rows := rowsPerPage(f.activeViewportHeight(), stepY)
-	return max(1, rows-1) * cols
+	g := f.geometry()
+	rows := rowsPerPage(f.activeViewportHeight(), g.step().Height)
+	return max(1, rows-1) * g.cols
 }
 
 func (f *fileList) activeViewportHeight() float32 {
@@ -1076,7 +1061,7 @@ func (f *fileList) setFocusVisible(on bool) {
 // confirmFromKeyboard handles Return/Enter pressed while the focused list/grid
 // holds keyboard focus, emulating the dialog's confirm (OK) button.
 func (f *fileList) confirmFromKeyboard() {
-	if fd, ok := f.picker.(*fileDialog); ok {
+	if fd := f.dialog; fd != nil {
 		fd.confirmFromKeyboard()
 	}
 }
@@ -1407,13 +1392,10 @@ func isPadded(o fyne.CanvasObject, inner fyne.CanvasObject) bool {
 	return false
 }
 
+// getItemSize is the base cell size of the current view and zoom; the
+// GridWrap stretches grid cells at layout time.
 func (f *fileList) getItemSize() fyne.Size {
-	return f.itemSizeWithZoom(f.view, f.getZoom())
-}
-
-func (f *fileList) itemSizeWithZoom(view ViewLayout, zoom float32) fyne.Size {
-	// Return stable base size. refyne's GridWrap.StretchItems handles stretching at layout time.
-	return calculateItemSizeWithZoom(view, zoom)
+	return calculateItemSizeWithZoom(f.view, f.getZoom())
 }
 
 func (f *fileList) gridViewportWidthForLayout() float32 {
@@ -1444,7 +1426,7 @@ func (f *fileList) centerAnchorID(view ViewLayout, zoom float32) int {
 	case GridView:
 		viewport := f.grid.Size()
 		pad := f.grid.Theme().Size(theme.SizeNamePadding)
-		itemSize := f.itemSizeWithZoom(GridView, zoom)
+		itemSize := calculateItemSizeWithZoom(GridView, zoom)
 
 		cols := gridColumnCount(viewport.Width, itemSize.Width, pad)
 		stepX := itemSize.Width + pad
@@ -1480,15 +1462,12 @@ func (f *fileList) scrollCenterOnID(view ViewLayout, id int, zoom float32) {
 	case GridView:
 		viewport := f.grid.Size()
 		pad := f.grid.Theme().Size(theme.SizeNamePadding)
-		itemSize := f.itemSizeWithZoom(GridView, zoom)
+		itemSize := calculateItemSizeWithZoom(GridView, zoom)
 
 		// Force column count recalculation for the new item width.
 		f.grid.Resize(viewport)
 
 		cols := gridColumnCount(viewport.Width, itemSize.Width, pad)
-		if cols < 1 {
-			cols = 1
-		}
 		stepY := itemSize.Height + pad
 		rows := (len(f.filtered) + cols - 1) / cols
 		contentHeight := float32(rows)*stepY - pad
@@ -1616,7 +1595,6 @@ func (f *fileList) updateDragSelection() {
 		return
 	}
 
-	itemSize := f.getItemSize()
 	offset := f.currentScrollOffset()
 
 	// Adjust the on-screen selection rectangle so it stays anchored to the original content start position
@@ -1630,24 +1608,11 @@ func (f *fileList) updateDragSelection() {
 
 	var ids []int
 	if f.view == GridView {
-		pad := f.grid.Theme().Size(theme.SizeNamePadding)
-
-		cols := f.grid.ColumnCount()
-		if cols < 1 {
-			cols = 1
-		}
-
-		// GridWrap.StretchItems widens cells to fill the viewport once the window
-		// is wide enough, so the rendered cell stride is larger than the base item
-		// width. Hit-test against the same stretched width the grid drew with, or
-		// the accumulated per-column error offsets horizontal selection.
-		cellWidth := itemSize.Width
-		if f.grid.StretchItems {
-			cellWidth = gridStretchedCellWidth(itemSize.Width, f.grid.Size().Width, pad, cols)
-		}
-
-		stepX := cellWidth + pad
-		stepY := itemSize.Height + pad
+		// Hit-test against the stretched cells the grid drew, or the
+		// accumulated per-column error offsets horizontal selection.
+		g := f.geometry()
+		cols, step := g.cols, g.step()
+		stepX, stepY := step.Width, step.Height
 
 		// Only the rows the rectangle touches are checked.
 
@@ -1681,8 +1646,8 @@ func (f *fileList) updateDragSelection() {
 
 				x1 := float32(col) * stepX
 				y1 := float32(row) * stepY
-				x2 := x1 + cellWidth
-				y2 := y1 + itemSize.Height
+				x2 := x1 + g.cell.Width
+				y2 := y1 + g.cell.Height
 
 				if x1 < br.X && x2 > tl.X && y1 < br.Y && y2 > tl.Y {
 					ids = append(ids, i)
@@ -1694,10 +1659,9 @@ func (f *fileList) updateDragSelection() {
 		// List view: rows span the full width, so only the rows the
 		// rectangle crosses matter. A row is hit unless the rectangle lies
 		// entirely in the gap below it.
-		pad := f.list.Theme().Size(theme.SizeNamePadding)
-		width := f.list.Size().Width
-		height := itemSize.Height
-		stepY := height + pad
+		g := f.geometry()
+		width, height := g.cell.Width, g.cell.Height
+		stepY := g.step().Height
 
 		if br.X > 0 && tl.X < width {
 			startRow := int(math.Floor(float64(tl.Y / stepY)))
@@ -1761,7 +1725,7 @@ func (f *fileList) onSelectionEnd() {
 	// Only take focus when the marquee actually covered something; an empty drag
 	// over blank space shouldn't steal focus.
 	if focusID >= 0 {
-		if fd, ok := f.picker.(*fileDialog); ok {
+		if fd := f.dialog; fd != nil {
 			f.focusForKeyboardNavPreserveScroll(fd.focusCanvas(), focusID)
 		}
 	}
@@ -1775,22 +1739,9 @@ func (f *fileList) maxScrollOffset() float32 {
 	if len(f.filtered) == 0 {
 		return 0
 	}
-
-	itemSize := f.getItemSize()
-	if f.view == GridView {
-		pad := f.grid.Theme().Size(theme.SizeNamePadding)
-		stepY := itemSize.Height + pad
-
-		cols := max(1, f.grid.ColumnCount())
-		rows := (len(f.filtered) + cols - 1) / cols
-		total := float32(rows) * stepY
-		return max(0, total-f.grid.Size().Height)
-	}
-
-	pad := f.list.Theme().Size(theme.SizeNamePadding)
-	stepY := itemSize.Height + pad
-	total := float32(len(f.filtered)) * stepY
-	return max(0, total-f.list.Size().Height)
+	g := f.geometry()
+	rows := (len(f.filtered) + g.cols - 1) / g.cols
+	return max(0, float32(rows)*g.step().Height-f.activeView().Size().Height)
 }
 
 func (f *fileList) updateAutoScroll() {

@@ -131,7 +131,7 @@ func (f *fileDialog) showOverlay(title string, content fyne.CanvasObject, width 
 	fit := func() { d.Resize(fyne.NewSize(max(width, d.MinSize().Width), d.MinSize().Height)) }
 	fit()
 	fit() // wrapped text knows its height only once it has its width
-	f.parent.Canvas().Focus(focus)
+	f.focusCanvas().Focus(focus)
 	return d
 }
 
@@ -152,7 +152,7 @@ func (f *fileDialog) overlayKey(ev *fyne.KeyEvent, deliver bool) bool {
 // nothing has it (a click beside the overlay drops it). It reports whether
 // it did.
 func (f *fileDialog) refocusOverlay() bool {
-	c := f.parent.Canvas()
+	c := f.focusCanvas()
 	if f.overlay == nil || f.overlayFocus == nil || c == nil || c.Focused() != nil {
 		return false
 	}
